@@ -22,7 +22,7 @@ function ensureGuestSessionId() {
 }
 
 async function getAccessToken(): Promise<string | null> {
-  const res = await fetch('/api/auth/session', { cache: 'no-store' });
+  const res = await fetch('/api/session', { cache: 'no-store' });
   if (!res.ok) return null;
   const data = await res.json();
   return data.accessToken ?? null;

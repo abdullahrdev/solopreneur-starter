@@ -7,7 +7,7 @@ export async function GET() {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
   if (!token) {
-    return NextResponse.json({ user: null }, { status: 401 });
+    return NextResponse.json({ user: null });
   }
 
   const res = await fetch(`${getApiUrl()}/auth/me`, {
@@ -15,7 +15,7 @@ export async function GET() {
     cache: 'no-store',
   });
   if (!res.ok) {
-    return NextResponse.json({ user: null }, { status: 401 });
+    return NextResponse.json({ user: null });
   }
   const user = await res.json();
   return NextResponse.json({ user, accessToken: token });

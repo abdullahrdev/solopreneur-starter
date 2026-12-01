@@ -65,7 +65,7 @@ export function OtpAuthForm({ purpose, title, subtitle }: Props) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.message ?? 'Verify failed');
 
-      await fetch('/api/auth/session', {
+      await fetch('/api/session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ accessToken: data.accessToken }),
@@ -96,7 +96,7 @@ export function OtpAuthForm({ purpose, title, subtitle }: Props) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message ?? 'Reset failed');
-      await fetch('/api/auth/session', {
+      await fetch('/api/session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ accessToken: data.accessToken }),

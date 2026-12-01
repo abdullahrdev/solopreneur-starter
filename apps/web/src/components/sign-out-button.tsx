@@ -12,7 +12,7 @@ export function SignOutButton() {
     await fetch(`${getApiUrl()}/auth/logout`, { method: 'POST' }).catch(
       () => undefined,
     );
-    await fetch('/api/auth/session', { method: 'DELETE' });
+    await fetch('/api/session', { method: 'DELETE' });
     await signOut({ redirect: false }).catch(() => undefined);
     router.push('/signin');
     router.refresh();
