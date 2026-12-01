@@ -26,6 +26,15 @@ services:
       PORT: 3001
       DATABASE_URL: postgresql://starter:starter@postgres:5432/starter?schema=public
       FRONTEND_URL: http://localhost:3000
+      JWT_SECRET: docker-compose-dev-secret-key
+      OTP_TTL_SECONDS: 300
+      PAYMENT_PROVIDERS: stripe
+      OTP_CHANNELS: email
+      STRIPE_SECRET_KEY: sk_test_placeholder
+      STRIPE_WEBHOOK_SECRET: whsec_placeholder
+      STRIPE_PUBLISHABLE_KEY: pk_test_placeholder
+      RESEND_API_KEY: re_placeholder
+      EMAIL_FROM: onboarding@resend.dev
     depends_on:
       postgres:
         condition: service_healthy
@@ -36,10 +45,15 @@ services:
       dockerfile: docker/web.Dockerfile
       args:
         NEXT_PUBLIC_API_URL: http://localhost:3001
+        NEXT_PUBLIC_PAYMENT_PROVIDERS: stripe
+        NEXT_PUBLIC_OTP_CHANNELS: email
+        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: pk_test_placeholder
     ports:
       - '3000:3000'
     environment:
       NEXT_PUBLIC_API_URL: http://localhost:3001
+      NEXT_PUBLIC_PAYMENT_PROVIDERS: stripe
+      NEXT_PUBLIC_OTP_CHANNELS: email
     depends_on:
       - api
 

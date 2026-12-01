@@ -33,6 +33,7 @@ Deploy path: Docker → ECR → ECS Fargate. CI: GitHub Actions.
 
 ```bash
 pnpm install
+pnpm configure              # payments + OTP (not `pnpm setup` — that is a pnpm builtin)
 pnpm dev                    # web :3000 + api :3001
 pnpm lint
 pnpm typecheck
@@ -131,6 +132,6 @@ Claude reads **[`CLAUDE.md`](CLAUDE.md)** at the repo root (pointer to this file
 ## Forking this starter
 
 1. Rename package `@starter/source` and `@starter/shared` imports.
-2. Replace `User` model and seed in `apps/api/prisma/`.
-3. Replace demo health UI in `apps/web`.
+2. Run `pnpm configure` to enable Stripe / JazzCash / EasyPaisa and email / Twilio WhatsApp OTP.
+3. Replace demo UI in `apps/web` as needed.
 4. Configure GitHub/AWS per `infra/README.md`.

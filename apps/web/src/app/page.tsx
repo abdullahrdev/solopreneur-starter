@@ -1,4 +1,5 @@
 import { HealthPanel } from '@/components/health-panel';
+import { SaasDemoPanel } from '@/components/saas-demo-panel';
 
 export default function HomePage() {
   return (
@@ -9,7 +10,10 @@ export default function HomePage() {
           Nx monorepo · Next.js · NestJS · Prisma
         </p>
       </div>
-      <HealthPanel />
+      <div className="flex w-full max-w-4xl flex-col items-stretch justify-center gap-6 md:flex-row md:items-start">
+        <HealthPanel />
+        <SaasDemoPanel />
+      </div>
     </main>
   );
 }

@@ -9,7 +9,13 @@ export class UsersController {
   findAll() {
     return this.prisma.user.findMany({
       orderBy: { createdAt: 'asc' },
-      select: { id: true, email: true, name: true, createdAt: true },
+      select: {
+        id: true,
+        email: true,
+        phone: true,
+        name: true,
+        createdAt: true,
+      },
     });
   }
 }

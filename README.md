@@ -25,11 +25,14 @@ Nx monorepo template for small startup projects: **Next.js** (App Router + shadc
 
 ```bash
 pnpm install
-cp .env.example .env
+pnpm configure             # interactive: pick Stripe / JazzCash / EasyPaisa + email / WhatsApp OTP
+# or: pnpm configure -- --non-interactive --payments=stripe --otp=email
 pnpm exec prisma generate
 pnpm exec prisma migrate deploy
 pnpm prisma:seed
 ```
+
+`pnpm configure` writes `.env` (and refreshes `.env.example` docs). Secrets are required only for the providers/channels you enable. (Do not use `pnpm setup` — that is a built-in pnpm shell helper.)
 
 ### Local development (native)
 
@@ -72,14 +75,34 @@ Generated client path: `apps/api/src/generated/prisma` (gitignored; run `pnpm pr
 
 ## Scripts
 
-| Script           | Description                         |
-| ---------------- | ----------------------------------- |
-| `pnpm dev`       | Serve web + api in parallel         |
-| `pnpm lint`      | ESLint across projects              |
-| `pnpm typecheck` | TypeScript check (web, api, shared) |
-| `pnpm test`      | Unit tests                          |
-| `pnpm build`     | Production builds                   |
-| `pnpm e2e`       | Playwright e2e (web)                |
+| Script           | Description                                |
+| ---------------- | ------------------------------------------ |
+| `pnpm configure` | Configure payment providers + OTP channels |
+| `pnpm dev`       | Serve web + api in parallel                |
+| `pnpm lint`      | ESLint across projects                     |
+| `pnpm typecheck` | TypeScript check (web, api, shared)        |
+| `pnpm test`      | Unit tests                                 |
+| `pnpm build`     | Production builds                          |
+| `pnpm e2e`       | Playwright e2e (web)                       |
+
+## Payments & OTP
+
+Configurable via `PAYMENT_PROVIDERS` and `OTP_CHANNELS` (comma lists).
+
+| Feature  | Options                           | Notes                                                 |
+| -------- | --------------------------------- | ----------------------------------------------------- |
+| Payments | `stripe`, `jazzcash`, `easypaisa` | Stripe = international; JazzCash/EasyPaisa = Pakistan |
+| OTP      | `email`, `whatsapp`               | Email via Resend; WhatsApp via Twilio                 |
+
+API routes:
+
+- `GET /features` — enabled providers/channels
+- `POST /auth/otp/request` / `POST /auth/otp/verify` — OTP login (JWT)
+- `POST /billing/checkout` — start checkout for an enabled provider
+- `POST /billing/webhooks/stripe` — Stripe webhooks (raw body)
+- `POST /billing/callbacks/jazzcash` / `easypaisa` — wallet return/IPN
+
+Point Stripe webhooks at `https://<api>/billing/webhooks/stripe`. JazzCash/EasyPaisa return URLs default to the local callback routes from `pnpm configure`.
 
 ## Project layout
 
@@ -121,10 +144,10 @@ See [`infra/README.md`](infra/README.md) for AWS setup and GitHub variables.
 ## Forking for a new startup
 
 1. Rename `@starter/source` and update import paths (`@starter/shared`).
-2. Replace the `User` model and seed data in `apps/api/prisma/`.
-3. Strip or replace the demo health page in `apps/web`.
+2. Run `pnpm configure` and replace demo UI in `apps/web`.
+3. Extend Prisma models beyond the starter `User` / `Payment` shapes as needed.
 4. Configure GitHub secrets/variables and ECS task definitions.
-5. Add auth, observability, and IaC as needed.
+5. Add observability and IaC as needed.
 
 ## License
 
