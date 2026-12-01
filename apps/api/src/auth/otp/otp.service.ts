@@ -8,14 +8,14 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { randomInt } from 'node:crypto';
 import type {
-  AuthTokenResponse,
   OtpChannelId,
+  OtpPurpose,
   OtpRequestResponse,
 } from '@starter/shared';
+import { OTP_PURPOSES } from '@starter/shared';
 import type { Env } from '../../config/env.schema';
 import { enabledOtpChannels } from '../../config/features';
 import { PrismaService } from '../../prisma/prisma.service';
-import { JwtService } from '../jwt.service';
 import { EmailOtpChannel } from './channels/email.channel';
 import { TwilioWhatsAppOtpChannel } from './channels/twilio-whatsapp.channel';
 import { hashOtp } from './otp-hash';
@@ -33,7 +33,6 @@ export class OtpService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService<Env, true>,
-    private readonly jwt: JwtService,
     email: EmailOtpChannel,
     whatsapp: TwilioWhatsAppOtpChannel,
   ) {
@@ -54,14 +53,35 @@ export class OtpService {
   async requestOtp(
     channel: OtpChannelId,
     destination: string,
+    purpose: OtpPurpose = 'signin',
   ): Promise<OtpRequestResponse> {
+    if (!OTP_PURPOSES.includes(purpose)) {
+      throw new BadRequestException(`Invalid OTP purpose: ${purpose}`);
+    }
+
     const normalized = this.normalizeDestination(channel, destination);
     const sender = this.channels.get(channel);
     if (!sender) {
       throw new BadRequestException(`OTP channel not enabled: ${channel}`);
     }
 
-    this.assertRateLimit(`${channel}:${normalized}`);
+    if (purpose === 'signup') {
+      const existing = await this.findUser(channel, normalized);
+      if (existing) {
+        throw new BadRequestException(
+          'Account already exists — sign in instead',
+        );
+      }
+    }
+
+    if (purpose === 'forgot_password') {
+      const existing = await this.findUser(channel, normalized);
+      if (!existing) {
+        throw new BadRequestException('No account found for that destination');
+      }
+    }
+
+    this.assertRateLimit(`${channel}:${normalized}:${purpose}`);
 
     const code = String(randomInt(100000, 999999));
     const ttl = this.config.get('OTP_TTL_SECONDS', { infer: true });
@@ -71,6 +91,7 @@ export class OtpService {
       data: {
         destination: normalized,
         channel,
+        purpose,
         codeHash: hashOtp(code),
         expiresAt,
       },
@@ -81,14 +102,12 @@ export class OtpService {
     return {
       challengeId: challenge.id,
       channel,
+      purpose,
       expiresAt: expiresAt.toISOString(),
     };
   }
 
-  async verifyOtp(
-    challengeId: string,
-    code: string,
-  ): Promise<AuthTokenResponse> {
+  async verifyOtpChallenge(challengeId: string, code: string) {
     const challenge = await this.prisma.otpChallenge.findUnique({
       where: { id: challengeId },
     });
@@ -116,41 +135,39 @@ export class OtpService {
       throw new UnauthorizedException('Invalid or expired code');
     }
 
-    const user = await this.upsertUser(
-      challenge.channel as OtpChannelId,
-      challenge.destination,
-    );
-    const accessToken = await this.jwt.sign({
-      sub: user.id,
-      email: user.email,
-      phone: user.phone,
-    });
+    const purpose = (challenge.purpose || 'signin') as OtpPurpose;
+    const channel = challenge.channel as OtpChannelId;
+    const user = await this.upsertUser(channel, challenge.destination, purpose);
 
-    return {
-      accessToken,
-      tokenType: 'Bearer',
-      user: {
-        id: user.id,
-        email: user.email,
-        phone: user.phone,
-        name: user.name,
-      },
-    };
+    return { user, purpose };
   }
 
-  private async upsertUser(channel: OtpChannelId, destination: string) {
+  private async findUser(channel: OtpChannelId, destination: string) {
     if (channel === 'email') {
-      return this.prisma.user.upsert({
-        where: { email: destination },
-        update: {},
-        create: { email: destination },
+      return this.prisma.user.findUnique({ where: { email: destination } });
+    }
+    return this.prisma.user.findUnique({ where: { phone: destination } });
+  }
+
+  private async upsertUser(
+    channel: OtpChannelId,
+    destination: string,
+    purpose: OtpPurpose,
+  ) {
+    const existing = await this.findUser(channel, destination);
+    if (existing) {
+      return existing;
+    }
+    if (purpose === 'forgot_password') {
+      throw new BadRequestException('No account found for that destination');
+    }
+    if (channel === 'email') {
+      return this.prisma.user.create({
+        data: { email: destination, role: 'USER' },
       });
     }
-
-    return this.prisma.user.upsert({
-      where: { phone: destination },
-      update: {},
-      create: { phone: destination },
+    return this.prisma.user.create({
+      data: { phone: destination, role: 'USER' },
     });
   }
 

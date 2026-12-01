@@ -12,7 +12,11 @@ import { PAYMENT_PROVIDER_IDS } from '@starter/shared';
 import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
 import type { Env } from '../config/env.schema';
-import { enabledOtpChannels, enabledPayments } from '../config/features';
+import {
+  enabledOtpChannels,
+  enabledPayments,
+  resolveFeatureFlags,
+} from '../config/features';
 import { BillingService } from './billing.service';
 
 @Controller()
@@ -31,6 +35,21 @@ export class BillingController {
       otpChannels: enabledOtpChannels(
         this.config.get('OTP_CHANNELS', { infer: true }),
       ),
+      flags: resolveFeatureFlags({
+        FEATURE_RBAC_ADMIN: this.config.get('FEATURE_RBAC_ADMIN', {
+          infer: true,
+        }),
+        FEATURE_OAUTH_GOOGLE: this.config.get('FEATURE_OAUTH_GOOGLE', {
+          infer: true,
+        }),
+        FEATURE_OAUTH_APPLE: this.config.get('FEATURE_OAUTH_APPLE', {
+          infer: true,
+        }),
+        FEATURE_CART: this.config.get('FEATURE_CART', { infer: true }),
+        FEATURE_ADMIN_DASHBOARD: this.config.get('FEATURE_ADMIN_DASHBOARD', {
+          infer: true,
+        }),
+      }),
     };
   }
 

@@ -17,6 +17,17 @@ async function main() {
     create: {
       email: 'demo@starter.dev',
       name: 'Demo User',
+      role: 'USER',
+    },
+  });
+
+  await prisma.user.upsert({
+    where: { email: 'admin@starter.dev' },
+    update: { role: 'ADMIN', name: 'Admin User' },
+    create: {
+      email: 'admin@starter.dev',
+      name: 'Admin User',
+      role: 'ADMIN',
     },
   });
 }

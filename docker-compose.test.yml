@@ -29,6 +29,11 @@ services:
       STRIPE_PUBLISHABLE_KEY: pk_test_placeholder
       RESEND_API_KEY: re_placeholder
       EMAIL_FROM: onboarding@resend.dev
+      FEATURE_RBAC_ADMIN: 'true'
+      FEATURE_CART: 'true'
+      FEATURE_ADMIN_DASHBOARD: 'true'
+      FEATURE_OAUTH_GOOGLE: 'false'
+      FEATURE_OAUTH_APPLE: 'false'
     depends_on:
       postgres:
         condition: service_healthy

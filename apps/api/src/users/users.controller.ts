@@ -14,6 +14,7 @@ export class UsersController {
         email: true,
         phone: true,
         name: true,
+        role: true,
         createdAt: true,
       },
     });

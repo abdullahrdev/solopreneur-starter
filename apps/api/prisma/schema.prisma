@@ -7,21 +7,44 @@ datasource db {
   provider = "postgresql"
 }
 
+enum Role {
+  USER
+  ADMIN
+}
+
 model User {
-  id        String    @id @default(cuid())
-  email     String?   @unique
-  phone     String?   @unique
-  name      String?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-  customer  Customer?
-  payments  Payment[]
+  id           String         @id @default(cuid())
+  email        String?        @unique
+  phone        String?        @unique
+  name         String?
+  role         Role           @default(USER)
+  passwordHash String?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  customer     Customer?
+  payments     Payment[]
+  oauthAccounts OAuthAccount[]
+  carts        Cart[]
+}
+
+model OAuthAccount {
+  id                String   @id @default(cuid())
+  provider          String
+  providerAccountId String
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
 }
 
 model OtpChallenge {
   id          String    @id @default(cuid())
   destination String
   channel     String
+  purpose     String    @default("signin")
   codeHash    String
   expiresAt   DateTime
   consumedAt  DateTime?
@@ -74,4 +97,31 @@ model Subscription {
 
   @@unique([provider, providerRef])
   @@index([userId])
+}
+
+model Cart {
+  id        String     @id @default(cuid())
+  userId    String?
+  user      User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId String?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  items     CartItem[]
+
+  @@index([userId])
+  @@index([sessionId])
+}
+
+model CartItem {
+  id         String   @id @default(cuid())
+  cartId     String
+  cart       Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  productKey String
+  quantity   Int      @default(1)
+  unitAmount Int
+  currency   String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([cartId, productKey])
 }

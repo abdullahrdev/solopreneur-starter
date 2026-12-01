@@ -1,12 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SignJWT, jwtVerify, type JWTPayload } from 'jose';
+import type { UserRole } from '@starter/shared';
 import type { Env } from '../config/env.schema';
 
 export interface AuthJwtPayload extends JWTPayload {
   sub: string;
   email?: string | null;
   phone?: string | null;
+  role?: UserRole;
+  purpose?: 'access' | 'password_reset';
 }
 
 @Injectable()
@@ -22,15 +25,20 @@ export class JwtService {
     sub: string;
     email?: string | null;
     phone?: string | null;
+    role?: UserRole;
+    purpose?: 'access' | 'password_reset';
+    expiresIn?: string;
   }): Promise<string> {
     return new SignJWT({
       email: payload.email ?? null,
       phone: payload.phone ?? null,
+      role: payload.role ?? 'USER',
+      purpose: payload.purpose ?? 'access',
     })
       .setProtectedHeader({ alg: 'HS256' })
       .setSubject(payload.sub)
       .setIssuedAt()
-      .setExpirationTime('7d')
+      .setExpirationTime(payload.expiresIn ?? '7d')
       .sign(this.secret);
   }
 

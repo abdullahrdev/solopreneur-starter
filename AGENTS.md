@@ -132,6 +132,7 @@ Claude reads **[`CLAUDE.md`](CLAUDE.md)** at the repo root (pointer to this file
 ## Forking this starter
 
 1. Rename package `@starter/source` and `@starter/shared` imports.
-2. Run `pnpm configure` to enable Stripe / JazzCash / EasyPaisa and email / Twilio WhatsApp OTP.
+2. Run `pnpm configure` to enable Stripe / JazzCash / EasyPaisa, email / Twilio WhatsApp OTP, and feature flags.
 3. Replace demo UI in `apps/web` as needed.
-4. Configure GitHub/AWS per `infra/README.md`.
+4. Track remaining product work from `docs/backlog.md` (Jira import: `docs/jira-import.md`).
+5. Configure GitHub/AWS per `infra/README.md`.

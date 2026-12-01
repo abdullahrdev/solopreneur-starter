@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+const boolish = z.string().optional();
+
 export const envSchema = z
   .object({
     NODE_ENV: z
@@ -12,6 +14,12 @@ export const envSchema = z
     OTP_TTL_SECONDS: z.coerce.number().int().positive().default(300),
     PAYMENT_PROVIDERS: z.string().default('stripe'),
     OTP_CHANNELS: z.string().default('email'),
+
+    FEATURE_RBAC_ADMIN: boolish,
+    FEATURE_OAUTH_GOOGLE: boolish,
+    FEATURE_OAUTH_APPLE: boolish,
+    FEATURE_CART: boolish,
+    FEATURE_ADMIN_DASHBOARD: boolish,
 
     STRIPE_SECRET_KEY: z.string().optional(),
     STRIPE_WEBHOOK_SECRET: z.string().optional(),
@@ -34,6 +42,12 @@ export const envSchema = z
 
     RESEND_API_KEY: z.string().optional(),
     EMAIL_FROM: z.string().optional(),
+
+    AUTH_SECRET: z.string().optional(),
+    AUTH_GOOGLE_ID: z.string().optional(),
+    AUTH_GOOGLE_SECRET: z.string().optional(),
+    AUTH_APPLE_ID: z.string().optional(),
+    AUTH_APPLE_SECRET: z.string().optional(),
   })
   .superRefine((env, ctx) => {
     const payments = env.PAYMENT_PROVIDERS.split(',')
@@ -43,7 +57,6 @@ export const envSchema = z
       .map((c) => c.trim().toLowerCase())
       .filter(Boolean);
 
-    // Skip secret requirements in unit/e2e test env; still validate provider names.
     const requireSecrets = env.NODE_ENV !== 'test';
 
     const requireWhen = (
@@ -151,7 +164,6 @@ export const envSchema = z
 
 export type Env = z.infer<typeof envSchema>;
 
-/** Parse without requiring DATABASE_URL — useful in unit tests. */
 export function parseEnv(input: Record<string, unknown>) {
   return envSchema.parse(input);
 }

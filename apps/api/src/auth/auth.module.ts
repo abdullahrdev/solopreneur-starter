@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
 import { AuthController } from './auth.controller';
+import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from './guards/optional-jwt.guard';
+import { RolesGuard } from './guards/roles.guard';
 import { JwtService } from './jwt.service';
 import { EmailOtpChannel } from './otp/channels/email.channel';
 import { TwilioWhatsAppOtpChannel } from './otp/channels/twilio-whatsapp.channel';
@@ -9,12 +12,22 @@ import { OtpService } from './otp/otp.service';
 @Module({
   controllers: [AuthController],
   providers: [
+    AuthService,
     OtpService,
     JwtService,
     JwtAuthGuard,
+    OptionalJwtAuthGuard,
+    RolesGuard,
     EmailOtpChannel,
     TwilioWhatsAppOtpChannel,
   ],
-  exports: [JwtService, JwtAuthGuard, OtpService],
+  exports: [
+    AuthService,
+    JwtService,
+    JwtAuthGuard,
+    OptionalJwtAuthGuard,
+    RolesGuard,
+    OtpService,
+  ],
 })
 export class AuthModule {}

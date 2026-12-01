@@ -1,0 +1,31 @@
+import { NextResponse } from 'next/server';
+import { getApiUrl } from '@/lib/features';
+import { getSessionCookieOptions, SESSION_COOKIE } from '@/lib/session';
+
+/** Exchange Auth.js provider profile for app JWT + set httpOnly cookie. */
+export async function POST(request: Request) {
+  const body = (await request.json()) as {
+    provider: 'google' | 'apple';
+    providerAccountId: string;
+    email?: string | null;
+    name?: string | null;
+  };
+
+  const res = await fetch(`${getApiUrl()}/auth/oauth/exchange`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    return NextResponse.json(data, { status: res.status });
+  }
+
+  const response = NextResponse.json(data);
+  response.cookies.set(
+    SESSION_COOKIE,
+    data.accessToken,
+    getSessionCookieOptions(),
+  );
+  return response;
+}

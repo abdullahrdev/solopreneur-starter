@@ -96,11 +96,25 @@ Configurable via `PAYMENT_PROVIDERS` and `OTP_CHANNELS` (comma lists).
 
 API routes:
 
-- `GET /features` — enabled providers/channels
-- `POST /auth/otp/request` / `POST /auth/otp/verify` — OTP login (JWT)
+- `GET /features` — enabled providers/channels + feature flags
+- `POST /auth/otp/request` / `POST /auth/otp/verify` — OTP signup/signin/forgot-password (JWT)
+- `POST /auth/oauth/exchange` — Google/Apple → app JWT
+- `GET /auth/me` / `POST /auth/logout` — session helpers
+- `GET /admin/users` — admin-only user list
+- `GET|POST /cart` … / `POST /cart/checkout` — cart → billing
 - `POST /billing/checkout` — start checkout for an enabled provider
 - `POST /billing/webhooks/stripe` — Stripe webhooks (raw body)
 - `POST /billing/callbacks/jazzcash` / `easypaisa` — wallet return/IPN
+
+Web: `/signin`, `/signup`, `/forgot-password`, `/cart`, `/checkout`, `/admin`.
+
+shadcn (from `apps/web`):
+
+```bash
+pnpm dlx shadcn@latest add label table tabs badge separator -c apps/web
+```
+
+Remaining product work is tracked in [`docs/backlog.md`](docs/backlog.md) (Jira import notes: [`docs/jira-import.md`](docs/jira-import.md)).
 
 Point Stripe webhooks at `https://<api>/billing/webhooks/stripe`. JazzCash/EasyPaisa return URLs default to the local callback routes from `pnpm configure`.
 

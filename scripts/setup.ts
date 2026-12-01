@@ -69,6 +69,11 @@ function formatEnv(values: Record<string, string>): string {
         'OTP_TTL_SECONDS',
         'PAYMENT_PROVIDERS',
         'OTP_CHANNELS',
+        'FEATURE_RBAC_ADMIN',
+        'FEATURE_OAUTH_GOOGLE',
+        'FEATURE_OAUTH_APPLE',
+        'FEATURE_CART',
+        'FEATURE_ADMIN_DASHBOARD',
       ],
     },
     {
@@ -78,6 +83,16 @@ function formatEnv(values: Record<string, string>): string {
         'NEXT_PUBLIC_PAYMENT_PROVIDERS',
         'NEXT_PUBLIC_OTP_CHANNELS',
         'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY',
+        'NEXT_PUBLIC_FEATURE_RBAC_ADMIN',
+        'NEXT_PUBLIC_FEATURE_OAUTH_GOOGLE',
+        'NEXT_PUBLIC_FEATURE_OAUTH_APPLE',
+        'NEXT_PUBLIC_FEATURE_CART',
+        'NEXT_PUBLIC_FEATURE_ADMIN_DASHBOARD',
+        'AUTH_SECRET',
+        'AUTH_GOOGLE_ID',
+        'AUTH_GOOGLE_SECRET',
+        'AUTH_APPLE_ID',
+        'AUTH_APPLE_SECRET',
       ],
     },
     {
@@ -236,7 +251,74 @@ async function main() {
   values.NEXT_PUBLIC_PAYMENT_PROVIDERS = payments.join(',');
   values.NEXT_PUBLIC_OTP_CHANNELS = otpChannels.join(',');
 
+  values.FEATURE_RBAC_ADMIN = values.FEATURE_RBAC_ADMIN || 'true';
+  values.FEATURE_CART = values.FEATURE_CART || 'true';
+  values.FEATURE_ADMIN_DASHBOARD = values.FEATURE_ADMIN_DASHBOARD || 'true';
+  values.FEATURE_OAUTH_GOOGLE = values.FEATURE_OAUTH_GOOGLE || 'false';
+  values.FEATURE_OAUTH_APPLE = values.FEATURE_OAUTH_APPLE || 'false';
+  values.NEXT_PUBLIC_FEATURE_RBAC_ADMIN = values.FEATURE_RBAC_ADMIN;
+  values.NEXT_PUBLIC_FEATURE_CART = values.FEATURE_CART;
+  values.NEXT_PUBLIC_FEATURE_ADMIN_DASHBOARD = values.FEATURE_ADMIN_DASHBOARD;
+  values.NEXT_PUBLIC_FEATURE_OAUTH_GOOGLE = values.FEATURE_OAUTH_GOOGLE;
+  values.NEXT_PUBLIC_FEATURE_OAUTH_APPLE = values.FEATURE_OAUTH_APPLE;
+  values.AUTH_SECRET = values.AUTH_SECRET || values.JWT_SECRET;
+
   if (!nonInteractive) {
+    const flagSelection = await p.multiselect({
+      message: 'Feature flags to enable',
+      options: [
+        { value: 'cart', label: 'Cart / checkout' },
+        { value: 'admin', label: 'Admin dashboard' },
+        { value: 'google', label: 'Google OAuth' },
+        { value: 'apple', label: 'Apple OAuth' },
+      ],
+      initialValues: [
+        values.FEATURE_CART !== 'false' ? 'cart' : '',
+        values.FEATURE_ADMIN_DASHBOARD !== 'false' ? 'admin' : '',
+        values.FEATURE_OAUTH_GOOGLE === 'true' ? 'google' : '',
+        values.FEATURE_OAUTH_APPLE === 'true' ? 'apple' : '',
+      ].filter(Boolean),
+      required: false,
+    });
+    if (p.isCancel(flagSelection)) {
+      p.cancel('Setup cancelled.');
+      process.exit(1);
+    }
+    const flags = flagSelection as string[];
+    values.FEATURE_CART = flags.includes('cart') ? 'true' : 'false';
+    values.FEATURE_ADMIN_DASHBOARD = flags.includes('admin') ? 'true' : 'false';
+    values.FEATURE_OAUTH_GOOGLE = flags.includes('google') ? 'true' : 'false';
+    values.FEATURE_OAUTH_APPLE = flags.includes('apple') ? 'true' : 'false';
+    values.FEATURE_RBAC_ADMIN = 'true';
+    values.NEXT_PUBLIC_FEATURE_CART = values.FEATURE_CART;
+    values.NEXT_PUBLIC_FEATURE_ADMIN_DASHBOARD = values.FEATURE_ADMIN_DASHBOARD;
+    values.NEXT_PUBLIC_FEATURE_OAUTH_GOOGLE = values.FEATURE_OAUTH_GOOGLE;
+    values.NEXT_PUBLIC_FEATURE_OAUTH_APPLE = values.FEATURE_OAUTH_APPLE;
+    values.NEXT_PUBLIC_FEATURE_RBAC_ADMIN = values.FEATURE_RBAC_ADMIN;
+
+    if (flags.includes('google')) {
+      p.log.step('Google OAuth');
+      values.AUTH_GOOGLE_ID = await promptSecret(
+        'AUTH_GOOGLE_ID',
+        values.AUTH_GOOGLE_ID,
+      );
+      values.AUTH_GOOGLE_SECRET = await promptSecret(
+        'AUTH_GOOGLE_SECRET',
+        values.AUTH_GOOGLE_SECRET,
+      );
+    }
+    if (flags.includes('apple')) {
+      p.log.step('Apple OAuth');
+      values.AUTH_APPLE_ID = await promptSecret(
+        'AUTH_APPLE_ID',
+        values.AUTH_APPLE_ID,
+      );
+      values.AUTH_APPLE_SECRET = await promptSecret(
+        'AUTH_APPLE_SECRET',
+        values.AUTH_APPLE_SECRET,
+      );
+    }
+
     if (payments.includes('stripe')) {
       p.log.step('Stripe credentials');
       values.STRIPE_SECRET_KEY = await promptSecret(
@@ -397,6 +479,21 @@ async function main() {
     NEXT_PUBLIC_PAYMENT_PROVIDERS: 'stripe',
     NEXT_PUBLIC_OTP_CHANNELS: 'email',
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: 'pk_test_...',
+    FEATURE_RBAC_ADMIN: 'true',
+    FEATURE_OAUTH_GOOGLE: 'false',
+    FEATURE_OAUTH_APPLE: 'false',
+    FEATURE_CART: 'true',
+    FEATURE_ADMIN_DASHBOARD: 'true',
+    NEXT_PUBLIC_FEATURE_RBAC_ADMIN: 'true',
+    NEXT_PUBLIC_FEATURE_OAUTH_GOOGLE: 'false',
+    NEXT_PUBLIC_FEATURE_OAUTH_APPLE: 'false',
+    NEXT_PUBLIC_FEATURE_CART: 'true',
+    NEXT_PUBLIC_FEATURE_ADMIN_DASHBOARD: 'true',
+    AUTH_SECRET: 'change-me',
+    AUTH_GOOGLE_ID: '',
+    AUTH_GOOGLE_SECRET: '',
+    AUTH_APPLE_ID: '',
+    AUTH_APPLE_SECRET: '',
     STRIPE_SECRET_KEY: 'sk_test_...',
     STRIPE_WEBHOOK_SECRET: 'whsec_...',
     STRIPE_PUBLISHABLE_KEY: 'pk_test_...',
