@@ -57,7 +57,9 @@ export const envSchema = z
       .map((c) => c.trim().toLowerCase())
       .filter(Boolean);
 
-    const requireSecrets = env.NODE_ENV !== 'test';
+    // Local/dev/test can boot without provider secrets (channels log or no-op).
+    // Production still requires secrets for every enabled provider/channel.
+    const requireSecrets = env.NODE_ENV === 'production';
 
     const requireWhen = (
       enabled: boolean,
