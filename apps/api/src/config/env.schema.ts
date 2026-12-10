@@ -137,7 +137,7 @@ export const envSchema = z
         'Required when whatsapp OTP is enabled',
       );
     }
-    if (channels.includes('email')) {
+    if (channels.includes('email') && env.NODE_ENV === 'production') {
       requireWhen(true, 'RESEND_API_KEY', 'Required when email OTP is enabled');
       requireWhen(true, 'EMAIL_FROM', 'Required when email OTP is enabled');
     }

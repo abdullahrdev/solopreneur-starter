@@ -53,7 +53,12 @@ export async function SiteHeader() {
       </nav>
       <div className="flex items-center gap-2">
         {signedIn ? (
-          <SignOutButton />
+          <>
+            <Button asChild variant="ghost" size="sm">
+              <Link href="/settings">Settings</Link>
+            </Button>
+            <SignOutButton />
+          </>
         ) : (
           <>
             <Button asChild variant="ghost" size="sm">

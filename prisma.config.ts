@@ -9,7 +9,7 @@ export default defineConfig({
   schema: 'apps/api/prisma/schema.prisma',
   migrations: {
     path: 'apps/api/prisma/migrations',
-    seed: 'ts-node --compiler-options {"module":"CommonJS"} apps/api/prisma/seed.ts',
+    seed: 'tsx apps/api/prisma/seed.ts',
   },
   datasource: {
     url: databaseUrl,

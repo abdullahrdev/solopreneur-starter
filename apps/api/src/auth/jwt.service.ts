@@ -4,12 +4,18 @@ import { SignJWT, jwtVerify, type JWTPayload } from 'jose';
 import type { UserRole } from '@starter/shared';
 import type { Env } from '../config/env.schema';
 
+export type JwtPurpose =
+  | 'access'
+  | 'password_reset'
+  | 'mfa_pending'
+  | 'password_change';
+
 export interface AuthJwtPayload extends JWTPayload {
   sub: string;
   email?: string | null;
   phone?: string | null;
   role?: UserRole;
-  purpose?: 'access' | 'password_reset';
+  purpose?: JwtPurpose;
 }
 
 @Injectable()
@@ -26,7 +32,7 @@ export class JwtService {
     email?: string | null;
     phone?: string | null;
     role?: UserRole;
-    purpose?: 'access' | 'password_reset';
+    purpose?: JwtPurpose;
     expiresIn?: string;
   }): Promise<string> {
     return new SignJWT({

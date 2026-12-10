@@ -16,7 +16,7 @@ import type {
   UpdateCartItemPayload,
 } from '@starter/shared';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt.guard';
-import type { AuthenticatedRequest } from '../auth/guards/jwt-auth.guard';
+import type { OptionalAuthRequest } from '../auth/guards/jwt-auth.guard';
 import { CartService } from './cart.service';
 
 @Controller('cart')
@@ -26,7 +26,7 @@ export class CartController {
 
   @Get()
   getCart(
-    @Req() req: AuthenticatedRequest,
+    @Req() req: OptionalAuthRequest,
     @Headers('x-session-id') sessionId?: string,
   ) {
     return this.cart.getCart(req.user?.sub, sessionId);
@@ -35,7 +35,7 @@ export class CartController {
   @Post('items')
   addItem(
     @Body() body: AddCartItemPayload,
-    @Req() req: AuthenticatedRequest,
+    @Req() req: OptionalAuthRequest,
     @Headers('x-session-id') sessionId?: string,
   ) {
     return this.cart.addItem(body, req.user?.sub, sessionId);
@@ -45,7 +45,7 @@ export class CartController {
   updateItem(
     @Param('id') id: string,
     @Body() body: UpdateCartItemPayload,
-    @Req() req: AuthenticatedRequest,
+    @Req() req: OptionalAuthRequest,
     @Headers('x-session-id') sessionId?: string,
   ) {
     return this.cart.updateItem(id, body.quantity, req.user?.sub, sessionId);
@@ -54,7 +54,7 @@ export class CartController {
   @Delete('items/:id')
   removeItem(
     @Param('id') id: string,
-    @Req() req: AuthenticatedRequest,
+    @Req() req: OptionalAuthRequest,
     @Headers('x-session-id') sessionId?: string,
   ) {
     return this.cart.removeItem(id, req.user?.sub, sessionId);
@@ -63,7 +63,7 @@ export class CartController {
   @Post('checkout')
   checkout(
     @Body() body: CartCheckoutPayload,
-    @Req() req: AuthenticatedRequest,
+    @Req() req: OptionalAuthRequest,
     @Headers('x-session-id') sessionId?: string,
   ) {
     return this.cart.checkout(body, req.user?.sub, sessionId);

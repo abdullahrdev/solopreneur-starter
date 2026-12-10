@@ -7,7 +7,8 @@ import {
 import type { Request } from 'express';
 import { JwtService, type AuthJwtPayload } from '../jwt.service';
 
-export type AuthenticatedRequest = Request & { user?: AuthJwtPayload };
+export type AuthenticatedRequest = Request & { user: AuthJwtPayload };
+export type OptionalAuthRequest = Request & { user?: AuthJwtPayload };
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
