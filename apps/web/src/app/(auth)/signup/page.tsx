@@ -1,13 +1,9 @@
-import { OtpAuthForm } from '@/components/auth/otp-auth-form';
+import { PasswordSignupForm } from '@/components/auth/password-signup-form';
 
 export default function SignUpPage() {
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
-      <OtpAuthForm
-        purpose="signup"
-        title="Create account"
-        subtitle="Verify with OTP to create your account."
-      />
+      <PasswordSignupForm />
     </main>
   );
 }

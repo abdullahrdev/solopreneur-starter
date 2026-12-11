@@ -11,6 +11,8 @@ export const envSchema = z
     DATABASE_URL: z.string().min(1),
     FRONTEND_URL: z.string().url().default('http://localhost:3000'),
     JWT_SECRET: z.string().min(16).default('dev-only-change-me-jwt-secret'),
+    JWT_ACCESS_TTL: z.string().default('15m'),
+    JWT_REFRESH_TTL_SECONDS: z.coerce.number().int().positive().default(604800),
     OTP_TTL_SECONDS: z.coerce.number().int().positive().default(300),
     PAYMENT_PROVIDERS: z.string().default('stripe'),
     OTP_CHANNELS: z.string().default('email'),
@@ -137,7 +139,7 @@ export const envSchema = z
         'Required when whatsapp OTP is enabled',
       );
     }
-    if (channels.includes('email')) {
+    if (channels.includes('email') && env.NODE_ENV === 'production') {
       requireWhen(true, 'RESEND_API_KEY', 'Required when email OTP is enabled');
       requireWhen(true, 'EMAIL_FROM', 'Required when email OTP is enabled');
     }

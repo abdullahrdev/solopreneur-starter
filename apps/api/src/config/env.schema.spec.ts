@@ -37,10 +37,20 @@ describe('envSchema', () => {
     ).toThrow(/TWILIO_ACCOUNT_SID/);
   });
 
-  it('requires resend when email otp is enabled', () => {
+  it('allows email otp without resend in development', () => {
+    const env = parseEnv({
+      ...base,
+      PAYMENT_PROVIDERS: '',
+      OTP_CHANNELS: 'email',
+    });
+    expect(env.OTP_CHANNELS).toBe('email');
+  });
+
+  it('requires resend when email otp is enabled in production', () => {
     expect(() =>
       parseEnv({
         ...base,
+        NODE_ENV: 'production',
         PAYMENT_PROVIDERS: '',
         OTP_CHANNELS: 'email',
       }),
