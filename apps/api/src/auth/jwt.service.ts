@@ -4,21 +4,29 @@ import { SignJWT, jwtVerify, type JWTPayload } from 'jose';
 import type { UserRole } from '@starter/shared';
 import type { Env } from '../config/env.schema';
 
+export type JwtPurpose =
+  | 'access'
+  | 'password_reset'
+  | 'mfa_pending'
+  | 'password_change';
+
 export interface AuthJwtPayload extends JWTPayload {
   sub: string;
   email?: string | null;
   phone?: string | null;
   role?: UserRole;
-  purpose?: 'access' | 'password_reset';
+  purpose?: JwtPurpose;
 }
 
 @Injectable()
 export class JwtService {
   private readonly secret: Uint8Array;
+  private readonly accessTtl: string;
 
   constructor(config: ConfigService<Env, true>) {
     const jwtSecret = config.get('JWT_SECRET', { infer: true });
     this.secret = new TextEncoder().encode(jwtSecret);
+    this.accessTtl = config.get('JWT_ACCESS_TTL', { infer: true });
   }
 
   async sign(payload: {
@@ -26,19 +34,21 @@ export class JwtService {
     email?: string | null;
     phone?: string | null;
     role?: UserRole;
-    purpose?: 'access' | 'password_reset';
+    purpose?: JwtPurpose;
     expiresIn?: string;
   }): Promise<string> {
+    const purpose = payload.purpose ?? 'access';
+
     return new SignJWT({
       email: payload.email ?? null,
       phone: payload.phone ?? null,
       role: payload.role ?? 'USER',
-      purpose: payload.purpose ?? 'access',
+      purpose,
     })
       .setProtectedHeader({ alg: 'HS256' })
       .setSubject(payload.sub)
       .setIssuedAt()
-      .setExpirationTime(payload.expiresIn ?? '7d')
+      .setExpirationTime(payload.expiresIn ?? this.accessTtl)
       .sign(this.secret);
   }
 

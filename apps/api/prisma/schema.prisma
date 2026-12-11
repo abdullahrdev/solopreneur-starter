@@ -13,18 +13,35 @@ enum Role {
 }
 
 model User {
-  id           String         @id @default(cuid())
-  email        String?        @unique
-  phone        String?        @unique
-  name         String?
-  role         Role           @default(USER)
-  passwordHash String?
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
-  customer     Customer?
-  payments     Payment[]
-  oauthAccounts OAuthAccount[]
-  carts        Cart[]
+  id                String         @id @default(cuid())
+  email             String?        @unique
+  phone             String?        @unique
+  name              String?
+  role              Role           @default(USER)
+  passwordHash      String?
+  twoFactorEnabled  Boolean        @default(false)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  customer          Customer?
+  payments          Payment[]
+  oauthAccounts     OAuthAccount[]
+  carts             Cart[]
+  refreshTokens     RefreshToken[]
+}
+
+model RefreshToken {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  familyId   String
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  replacedBy String?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+  @@index([familyId])
 }
 
 model OAuthAccount {

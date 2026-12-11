@@ -74,7 +74,11 @@ export class OtpService {
       }
     }
 
-    if (purpose === 'forgot_password') {
+    if (
+      purpose === 'forgot_password' ||
+      purpose === 'mfa' ||
+      purpose === 'password_change'
+    ) {
       const existing = await this.findUser(channel, normalized);
       if (!existing) {
         throw new BadRequestException('No account found for that destination');
@@ -139,7 +143,7 @@ export class OtpService {
     const channel = challenge.channel as OtpChannelId;
     const user = await this.upsertUser(channel, challenge.destination, purpose);
 
-    return { user, purpose };
+    return { user, purpose, channel, destination: challenge.destination };
   }
 
   private async findUser(channel: OtpChannelId, destination: string) {
@@ -158,7 +162,11 @@ export class OtpService {
     if (existing) {
       return existing;
     }
-    if (purpose === 'forgot_password') {
+    if (
+      purpose === 'forgot_password' ||
+      purpose === 'mfa' ||
+      purpose === 'password_change'
+    ) {
       throw new BadRequestException('No account found for that destination');
     }
     if (channel === 'email') {
