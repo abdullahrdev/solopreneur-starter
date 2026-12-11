@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import type { AuthUser, OtpChannelId } from '@starter/shared';
 import { validatePassword } from '@starter/shared';
 import { PasswordRules } from '@/components/auth/password-rules';
@@ -16,7 +17,14 @@ async function getAccessToken(): Promise<string | null> {
   return data.accessToken ?? null;
 }
 
+async function clearSessionAndSignIn(router: ReturnType<typeof useRouter>) {
+  await fetch('/api/session', { method: 'DELETE' });
+  router.push('/signin');
+  router.refresh();
+}
+
 export function SettingsSecurityForm() {
+  const router = useRouter();
   const apiUrl = getApiUrl();
   const channels = useMemo(() => getClientOtpChannels(), []);
   const [token, setToken] = useState<string | null>(null);
@@ -119,14 +127,13 @@ export function SettingsSecurityForm() {
     try {
       const check = validatePassword(newPassword);
       if (!check.ok) throw new Error(check.message);
-      const updated = await api('/auth/password/change', {
+      await api('/auth/password/change', {
         method: 'POST',
         json: { currentPassword, newPassword },
       });
-      setUser(updated);
       setCurrentPassword('');
       setNewPassword('');
-      setMessage('Password changed');
+      await clearSessionAndSignIn(router);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed');
     } finally {
@@ -198,15 +205,18 @@ export function SettingsSecurityForm() {
           password: otpNewPassword,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? 'Change failed');
-      setUser(data);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          (data as { message?: string }).message ?? 'Change failed',
+        );
+      }
       setForgotMode(false);
       setChallengeId('');
       setCode('');
       setPasswordChangeToken('');
       setOtpNewPassword('');
-      setMessage('Password updated via OTP');
+      await clearSessionAndSignIn(router);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Change failed');
     } finally {

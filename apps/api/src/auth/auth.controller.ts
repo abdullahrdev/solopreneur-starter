@@ -18,6 +18,7 @@ import type {
   PasswordLoginPayload,
   PasswordResetPayload,
   PasswordSetPayload,
+  RefreshTokenPayload,
   TwoFactorUpdatePayload,
 } from '@starter/shared';
 import {
@@ -150,9 +151,17 @@ export class AuthController {
     return this.auth.me(req.user.sub);
   }
 
+  @Post('refresh')
+  refresh(@Body() body: RefreshTokenPayload) {
+    if (!body?.refreshToken) {
+      throw new BadRequestException('refreshToken is required');
+    }
+    return this.auth.refresh(body.refreshToken);
+  }
+
   @Post('logout')
   @HttpCode(204)
-  logout() {
-    this.auth.logout();
+  async logout(@Body() body: RefreshTokenPayload) {
+    await this.auth.logout(body?.refreshToken);
   }
 }

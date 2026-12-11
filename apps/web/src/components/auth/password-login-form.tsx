@@ -19,11 +19,15 @@ export function PasswordLoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  async function establishSession(accessToken: string, role?: string) {
+  async function establishSession(
+    accessToken: string,
+    refreshToken: string,
+    role?: string,
+  ) {
     await fetch('/api/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ accessToken }),
+      body: JSON.stringify({ accessToken, refreshToken }),
     });
     router.push(role === 'ADMIN' ? '/admin' : '/');
     router.refresh();
@@ -52,8 +56,12 @@ export function PasswordLoginForm() {
         setChallengeId(data.challengeId);
         return;
       }
-      if ('accessToken' in data) {
-        await establishSession(data.accessToken, data.user?.role);
+      if ('accessToken' in data && 'refreshToken' in data) {
+        await establishSession(
+          data.accessToken,
+          data.refreshToken,
+          data.user?.role,
+        );
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Login failed');
@@ -75,7 +83,14 @@ export function PasswordLoginForm() {
       if (!res.ok) {
         throw new Error(data.message ?? 'MFA verification failed');
       }
-      await establishSession(data.accessToken, data.user?.role);
+      if (!data.accessToken || !data.refreshToken) {
+        throw new Error('MFA verification failed');
+      }
+      await establishSession(
+        data.accessToken,
+        data.refreshToken,
+        data.user?.role,
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : 'MFA verification failed');
     } finally {

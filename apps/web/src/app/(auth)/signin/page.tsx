@@ -45,7 +45,7 @@ export default function SignInPage() {
                 Sign up
               </Link>
               <Link className="underline" href="/forgot-password">
-                Forgot password? Sign in with OTP
+                Forgot password?
               </Link>
             </div>
           </div>

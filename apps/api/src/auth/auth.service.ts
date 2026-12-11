@@ -19,6 +19,7 @@ import { validatePassword } from '@starter/shared';
 import { PrismaService } from '../prisma/prisma.service';
 import { JwtService } from './jwt.service';
 import { OtpService } from './otp/otp.service';
+import { RefreshTokenService } from './refresh-token.service';
 
 type DbUser = {
   id: string;
@@ -36,6 +37,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly otp: OtpService,
+    private readonly refreshTokens: RefreshTokenService,
   ) {}
 
   listOtpChannels() {
@@ -60,6 +62,30 @@ export class AuthService {
     let user = verified.user;
     const { purpose } = verified;
 
+    // #region agent log
+    fetch('http://127.0.0.1:7713/ingest/1c62e365-7647-4e60-9223-b8685e689eac', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Debug-Session-Id': '7d0e7c',
+      },
+      body: JSON.stringify({
+        sessionId: '7d0e7c',
+        runId: 'post-fix',
+        hypothesisId: 'A',
+        location: 'auth.service.ts:verifyOtp:entry',
+        message: 'OTP verify after challenge',
+        data: {
+          purpose,
+          twoFactorEnabled: Boolean(user.twoFactorEnabled),
+          hasMfaToken: Boolean(mfaToken),
+          hasPassword: Boolean(password),
+        },
+        timestamp: Date.now(),
+      }),
+    }).catch(() => undefined);
+    // #endregion
+
     if (purpose === 'mfa') {
       if (!mfaToken) {
         throw new BadRequestException(
@@ -75,14 +101,11 @@ export class AuthService {
       if (payload.purpose !== 'mfa_pending' || payload.sub !== user.id) {
         throw new UnauthorizedException('Invalid MFA token');
       }
-      const accessToken = await this.signAccess(user);
-      return {
-        accessToken,
-        tokenType: 'Bearer',
-        user: this.toAuthUser(user),
-      };
+      return this.issueSession(user);
     }
 
+    // password_change: issue short-lived token for set-new-password flows (settings / future forced reset).
+    // forgot_password intentionally does NOT force a password change today — it signs the user in below.
     if (purpose === 'password_change') {
       const passwordChangeToken = await this.jwt.sign({
         sub: user.id,
@@ -92,6 +115,30 @@ export class AuthService {
         purpose: 'password_change',
         expiresIn: '15m',
       });
+      // #region agent log
+      fetch(
+        'http://127.0.0.1:7713/ingest/1c62e365-7647-4e60-9223-b8685e689eac',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Debug-Session-Id': '7d0e7c',
+          },
+          body: JSON.stringify({
+            sessionId: '7d0e7c',
+            runId: 'post-fix',
+            hypothesisId: 'E',
+            location: 'auth.service.ts:verifyOtp:passwordChangeToken',
+            message: 'Issued passwordChangeToken for password_change',
+            data: {
+              purpose,
+              twoFactorEnabled: Boolean(user.twoFactorEnabled),
+            },
+            timestamp: Date.now(),
+          }),
+        },
+      ).catch(() => undefined);
+      // #endregion
       return {
         passwordChangeToken,
         tokenType: 'Bearer',
@@ -107,22 +154,61 @@ export class AuthService {
       });
     }
 
-    if (
-      (purpose === 'signin' || purpose === 'forgot_password') &&
-      user.twoFactorEnabled
-    ) {
+    // OTP-only sign-in is blocked when 2FA is on. forgot_password is recovery login and is allowed.
+    if (purpose === 'signin' && user.twoFactorEnabled) {
+      // #region agent log
+      fetch(
+        'http://127.0.0.1:7713/ingest/1c62e365-7647-4e60-9223-b8685e689eac',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Debug-Session-Id': '7d0e7c',
+          },
+          body: JSON.stringify({
+            sessionId: '7d0e7c',
+            runId: 'post-fix',
+            hypothesisId: 'B',
+            location: 'auth.service.ts:verifyOtp:2fa-gate',
+            message: 'Blocked OTP sign-in by 2FA gate',
+            data: {
+              purpose,
+              twoFactorEnabled: true,
+            },
+            timestamp: Date.now(),
+          }),
+        },
+      ).catch(() => undefined);
+      // #endregion
       throw new UnauthorizedException(
         'Two-factor authentication is enabled. Sign in with your password, then enter the OTP.',
       );
     }
 
-    // forgot_password is treated as normal OTP sign-in (no forced password reset)
-    const accessToken = await this.signAccess(user);
-    return {
-      accessToken,
-      tokenType: 'Bearer',
-      user: this.toAuthUser(user),
-    };
+    // #region agent log
+    fetch('http://127.0.0.1:7713/ingest/1c62e365-7647-4e60-9223-b8685e689eac', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Debug-Session-Id': '7d0e7c',
+      },
+      body: JSON.stringify({
+        sessionId: '7d0e7c',
+        runId: 'post-fix',
+        hypothesisId: 'C',
+        location: 'auth.service.ts:verifyOtp:issueSession',
+        message: 'Issuing session after OTP verify',
+        data: {
+          purpose,
+          twoFactorEnabled: Boolean(user.twoFactorEnabled),
+          isForgotPasswordRecovery: purpose === 'forgot_password',
+        },
+        timestamp: Date.now(),
+      }),
+    }).catch(() => undefined);
+    // #endregion
+
+    return this.issueSession(user);
   }
 
   async exchangeOAuth(
@@ -168,12 +254,7 @@ export class AuthService {
       });
     }
 
-    const accessToken = await this.signAccess(user);
-    return {
-      accessToken,
-      tokenType: 'Bearer',
-      user: this.toAuthUser(user),
-    };
+    return this.issueSession(user);
   }
 
   async loginWithPassword(
@@ -196,12 +277,7 @@ export class AuthService {
     }
 
     if (!user.twoFactorEnabled) {
-      const accessToken = await this.signAccess(user);
-      return {
-        accessToken,
-        tokenType: 'Bearer',
-        user: this.toAuthUser(user),
-      };
+      return this.issueSession(user);
     }
 
     const channel = this.preferredOtpChannel(user);
@@ -262,6 +338,7 @@ export class AuthService {
       where: { id: userId },
       data: { passwordHash },
     });
+    await this.refreshTokens.revokeAllForUser(userId);
     return this.toAuthUser(updated);
   }
 
@@ -284,6 +361,7 @@ export class AuthService {
       where: { id: payload.sub },
       data: { passwordHash },
     });
+    await this.refreshTokens.revokeAllForUser(payload.sub);
     return this.toAuthUser(updated);
   }
 
@@ -305,12 +383,8 @@ export class AuthService {
       data: { passwordHash },
     });
 
-    const accessToken = await this.signAccess(user);
-    return {
-      accessToken,
-      tokenType: 'Bearer' as const,
-      user: this.toAuthUser(user),
-    };
+    await this.refreshTokens.revokeAllForUser(user.id);
+    return this.issueSession(user);
   }
 
   async updateTwoFactor(userId: string, enabled: boolean): Promise<AuthUser> {
@@ -332,8 +406,45 @@ export class AuthService {
     return this.toAuthUser(user);
   }
 
-  logout() {
+  async refresh(refreshToken: string): Promise<AuthTokenResponse> {
+    if (!refreshToken?.trim()) {
+      throw new BadRequestException('refreshToken is required');
+    }
+    const pair = await this.refreshTokens.rotate(refreshToken);
+    const user = await this.requireUser(pair.userId);
+    return {
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken,
+      tokenType: 'Bearer',
+      user: this.toAuthUser(user),
+    };
+  }
+
+  async logout(refreshToken?: string) {
+    await this.refreshTokens.logout(refreshToken);
     return { ok: true };
+  }
+
+  revokeAllSessions(userId: string) {
+    return this.refreshTokens.revokeAllForUser(userId);
+  }
+
+  private async issueSession(user: {
+    id: string;
+    email: string | null;
+    phone: string | null;
+    name: string | null;
+    role: string;
+    passwordHash?: string | null;
+    twoFactorEnabled?: boolean;
+  }): Promise<AuthTokenResponse> {
+    const pair = await this.refreshTokens.issueTokenPair(user);
+    return {
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken,
+      tokenType: 'Bearer',
+      user: this.toAuthUser(user),
+    };
   }
 
   private assertPasswordPolicy(password: string) {
@@ -380,21 +491,6 @@ export class AuthService {
     throw new BadRequestException(
       'No email or phone on account to send MFA code',
     );
-  }
-
-  private async signAccess(user: {
-    id: string;
-    email: string | null;
-    phone: string | null;
-    role: string;
-  }) {
-    return this.jwt.sign({
-      sub: user.id,
-      email: user.email,
-      phone: user.phone,
-      role: user.role as UserRole,
-      purpose: 'access',
-    });
   }
 
   private toAuthUser(user: {
