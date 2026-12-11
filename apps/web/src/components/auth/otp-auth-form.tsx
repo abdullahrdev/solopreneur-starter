@@ -67,16 +67,48 @@ export function OtpAuthForm({
         body: JSON.stringify({ challengeId, code }),
       });
       const data = await res.json();
+      // #region agent log
+      fetch(
+        'http://127.0.0.1:7713/ingest/1c62e365-7647-4e60-9223-b8685e689eac',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Debug-Session-Id': '7d0e7c',
+          },
+          body: JSON.stringify({
+            sessionId: '7d0e7c',
+            runId: 'post-fix',
+            hypothesisId: 'D',
+            location: 'otp-auth-form.tsx:verifyCode',
+            message: 'OTP verify response on client',
+            data: {
+              purpose,
+              ok: res.ok,
+              status: res.status,
+              message: data.message ?? null,
+              hasAccessToken: Boolean(data.accessToken),
+              hasRefreshToken: Boolean(data.refreshToken),
+              hasPasswordChangeToken: Boolean(data.passwordChangeToken),
+            },
+            timestamp: Date.now(),
+          }),
+        },
+      ).catch(() => undefined);
+      // #endregion
       if (!res.ok) throw new Error(data.message ?? 'Verify failed');
 
-      if (!data.accessToken) {
+      if (!data.accessToken || !data.refreshToken) {
         throw new Error(data.message ?? 'Verify failed');
       }
 
       await fetch('/api/session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accessToken: data.accessToken }),
+        body: JSON.stringify({
+          accessToken: data.accessToken,
+          refreshToken: data.refreshToken,
+        }),
       });
 
       router.push(data.user?.role === 'ADMIN' ? '/admin' : '/');
@@ -172,7 +204,7 @@ export function OtpAuthForm({
 
       {showLinks && (
         <div className="flex flex-wrap gap-3 text-sm text-muted-foreground">
-          {purpose !== 'signin' && purpose !== 'forgot_password' && (
+          {purpose !== 'signin' && (
             <Link className="underline" href="/signin">
               Sign in
             </Link>
@@ -184,7 +216,7 @@ export function OtpAuthForm({
           )}
           {purpose === 'signin' && (
             <Link className="underline" href="/forgot-password">
-              Sign in with OTP instead
+              Forgot password?
             </Link>
           )}
         </div>

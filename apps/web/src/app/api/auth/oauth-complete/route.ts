@@ -1,8 +1,15 @@
 import { NextResponse } from 'next/server';
 import { getApiUrl } from '@/lib/features';
-import { getSessionCookieOptions, SESSION_COOKIE } from '@/lib/session';
+import {
+  ACCESS_COOKIE_MAX_AGE,
+  getRefreshCookieOptions,
+  getSessionCookieOptions,
+  REFRESH_COOKIE,
+  REFRESH_COOKIE_MAX_AGE,
+  SESSION_COOKIE,
+} from '@/lib/session';
 
-/** Exchange Auth.js provider profile for app JWT + set httpOnly cookie. */
+/** Exchange Auth.js provider profile for app JWT + set httpOnly cookies. */
 export async function POST(request: Request) {
   const body = (await request.json()) as {
     provider: 'google' | 'apple';
@@ -25,7 +32,14 @@ export async function POST(request: Request) {
   response.cookies.set(
     SESSION_COOKIE,
     data.accessToken,
-    getSessionCookieOptions(),
+    getSessionCookieOptions(ACCESS_COOKIE_MAX_AGE),
   );
+  if (data.refreshToken) {
+    response.cookies.set(
+      REFRESH_COOKIE,
+      data.refreshToken,
+      getRefreshCookieOptions(REFRESH_COOKIE_MAX_AGE),
+    );
+  }
   return response;
 }

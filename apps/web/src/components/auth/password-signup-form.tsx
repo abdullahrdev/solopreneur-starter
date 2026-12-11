@@ -71,13 +71,16 @@ export function PasswordSignupForm() {
       if (!res.ok) {
         throw new Error(data.message ?? 'Verify failed');
       }
-      if (!data.accessToken) {
+      if (!data.accessToken || !data.refreshToken) {
         throw new Error('Verify failed');
       }
       await fetch('/api/session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accessToken: data.accessToken }),
+        body: JSON.stringify({
+          accessToken: data.accessToken,
+          refreshToken: data.refreshToken,
+        }),
       });
       router.push(data.user?.role === 'ADMIN' ? '/admin' : '/');
       router.refresh();

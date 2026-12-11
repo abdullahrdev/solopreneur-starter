@@ -5,8 +5,8 @@ export default function ForgotPasswordPage() {
     <main className="flex min-h-screen items-center justify-center p-6">
       <OtpAuthForm
         purpose="forgot_password"
-        title="Sign in with OTP"
-        subtitle="Forgot your password? Verify OTP to sign in. Change your password later in Settings if you want."
+        title="Forgot password"
+        subtitle="Verify OTP to sign in. You can change your password later in Settings."
       />
     </main>
   );

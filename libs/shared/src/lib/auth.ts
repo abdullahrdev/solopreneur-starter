@@ -43,9 +43,14 @@ export interface AuthUser {
 
 export interface AuthTokenResponse {
   accessToken: string;
+  refreshToken: string;
   tokenType: 'Bearer';
   user: AuthUser;
   resetToken?: string;
+}
+
+export interface RefreshTokenPayload {
+  refreshToken: string;
 }
 
 export interface PasswordLoginPayload {

@@ -5,9 +5,14 @@ jest.mock('./jwt.service', () => ({
   JwtService: class JwtService {},
 }));
 
+jest.mock('./refresh-token.service', () => ({
+  RefreshTokenService: class RefreshTokenService {},
+}));
+
 import { AuthService } from './auth.service';
 import { JwtService } from './jwt.service';
 import { OtpService } from './otp/otp.service';
+import { RefreshTokenService } from './refresh-token.service';
 
 describe('AuthService', () => {
   const prisma = {
@@ -33,6 +38,14 @@ describe('AuthService', () => {
     verifyOtpChallenge: jest.fn(),
   };
 
+  const refreshTokens = {
+    issueTokenPair: jest.fn(),
+    rotate: jest.fn(),
+    logout: jest.fn(),
+    revokeAllForUser: jest.fn(),
+    revokeFamily: jest.fn(),
+  };
+
   let service: AuthService;
 
   const baseUser = {
@@ -51,7 +64,13 @@ describe('AuthService', () => {
       prisma as never,
       jwt as unknown as JwtService,
       otp as unknown as OtpService,
+      refreshTokens as unknown as RefreshTokenService,
     );
+    refreshTokens.issueTokenPair.mockResolvedValue({
+      accessToken: 'access-token',
+      refreshToken: 'refresh-token',
+    });
+    refreshTokens.revokeAllForUser.mockResolvedValue(1);
   });
 
   describe('password policy', () => {
@@ -99,7 +118,7 @@ describe('AuthService', () => {
       ).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
-    it('changes password when current matches', async () => {
+    it('changes password and revokes all sessions', async () => {
       const passwordHash = await hash('Abcdef1!', 4);
       prisma.user.findUnique.mockResolvedValue({
         ...baseUser,
@@ -117,18 +136,18 @@ describe('AuthService', () => {
         'Newpass1!',
       );
       expect(result.hasPassword).toBe(true);
+      expect(refreshTokens.revokeAllForUser).toHaveBeenCalledWith('user-1');
     });
   });
 
   describe('loginWithPassword', () => {
-    it('returns access token when 2FA is off', async () => {
+    it('returns access and refresh tokens when 2FA is off', async () => {
       const passwordHash = await hash('Abcdef1!', 4);
       prisma.user.findUnique.mockResolvedValue({
         ...baseUser,
         passwordHash,
         twoFactorEnabled: false,
       });
-      jwt.sign.mockResolvedValue('access-token');
 
       const result = await service.loginWithPassword(
         'a@example.com',
@@ -136,8 +155,10 @@ describe('AuthService', () => {
       );
       expect(result).toMatchObject({
         accessToken: 'access-token',
+        refreshToken: 'refresh-token',
         tokenType: 'Bearer',
       });
+      expect(refreshTokens.issueTokenPair).toHaveBeenCalled();
     });
 
     it('returns MFA challenge when 2FA is on', async () => {
@@ -170,6 +191,7 @@ describe('AuthService', () => {
         'a@example.com',
         'mfa',
       );
+      expect(refreshTokens.issueTokenPair).not.toHaveBeenCalled();
     });
   });
 
@@ -185,19 +207,19 @@ describe('AuthService', () => {
       );
     });
 
-    it('allows forgot_password as sign-in when 2FA is off', async () => {
+    it('allows forgot_password login even when 2FA is on', async () => {
       otp.verifyOtpChallenge.mockResolvedValue({
-        user: { ...baseUser, twoFactorEnabled: false },
+        user: { ...baseUser, twoFactorEnabled: true },
         purpose: 'forgot_password',
       });
-      jwt.sign.mockResolvedValue('access-token');
 
       const result = await service.verifyOtp('chal', '123456');
       expect(result).toMatchObject({
         accessToken: 'access-token',
+        refreshToken: 'refresh-token',
         tokenType: 'Bearer',
       });
-      expect(result).not.toHaveProperty('resetToken');
+      expect(refreshTokens.issueTokenPair).toHaveBeenCalled();
     });
 
     it('completes MFA with valid mfaToken', async () => {
@@ -209,10 +231,12 @@ describe('AuthService', () => {
         sub: 'user-1',
         purpose: 'mfa_pending',
       });
-      jwt.sign.mockResolvedValue('access-token');
 
       const result = await service.verifyOtp('chal', '123456', 'mfa-token');
-      expect(result).toMatchObject({ accessToken: 'access-token' });
+      expect(result).toMatchObject({
+        accessToken: 'access-token',
+        refreshToken: 'refresh-token',
+      });
     });
 
     it('returns passwordChangeToken for password_change purpose', async () => {
@@ -227,6 +251,7 @@ describe('AuthService', () => {
         passwordChangeToken: 'pc-token',
         tokenType: 'Bearer',
       });
+      expect(refreshTokens.issueTokenPair).not.toHaveBeenCalled();
     });
 
     it('sets password on signup verify when provided', async () => {
@@ -238,7 +263,6 @@ describe('AuthService', () => {
         ...baseUser,
         passwordHash: data.passwordHash,
       }));
-      jwt.sign.mockResolvedValue('access-token');
 
       const result = await service.verifyOtp(
         'chal',
@@ -249,6 +273,7 @@ describe('AuthService', () => {
       expect(prisma.user.update).toHaveBeenCalled();
       expect(result).toMatchObject({
         accessToken: 'access-token',
+        refreshToken: 'refresh-token',
         user: expect.objectContaining({ hasPassword: true }),
       });
     });
@@ -270,11 +295,70 @@ describe('AuthService', () => {
         user: { ...baseUser },
         purpose: 'signup',
       });
-      jwt.sign.mockResolvedValue('access-token');
 
       const result = await service.verifyOtp('chal', '123456');
       expect(prisma.user.update).not.toHaveBeenCalled();
-      expect(result).toMatchObject({ accessToken: 'access-token' });
+      expect(result).toMatchObject({
+        accessToken: 'access-token',
+        refreshToken: 'refresh-token',
+      });
+    });
+  });
+
+  describe('refresh / logout / resetPassword', () => {
+    it('refresh returns a new pair for the user', async () => {
+      refreshTokens.rotate.mockResolvedValue({
+        accessToken: 'new-access',
+        refreshToken: 'new-refresh',
+        userId: 'user-1',
+      });
+      prisma.user.findUnique.mockResolvedValue({ ...baseUser });
+
+      const result = await service.refresh('old-refresh');
+      expect(result).toMatchObject({
+        accessToken: 'new-access',
+        refreshToken: 'new-refresh',
+        tokenType: 'Bearer',
+        user: expect.objectContaining({ id: 'user-1' }),
+      });
+    });
+
+    it('logout delegates to refresh token service', async () => {
+      await service.logout('refresh-token');
+      expect(refreshTokens.logout).toHaveBeenCalledWith('refresh-token');
+    });
+
+    it('resetPassword revokes sessions then issues a new pair', async () => {
+      jwt.verify.mockResolvedValue({
+        sub: 'user-1',
+        purpose: 'password_reset',
+      });
+      prisma.user.update.mockResolvedValue({
+        ...baseUser,
+        passwordHash: 'new-hash',
+      });
+
+      const result = await service.resetPassword('reset-token', 'Abcdef1!');
+      expect(refreshTokens.revokeAllForUser).toHaveBeenCalledWith('user-1');
+      expect(refreshTokens.issueTokenPair).toHaveBeenCalled();
+      expect(result).toMatchObject({
+        accessToken: 'access-token',
+        refreshToken: 'refresh-token',
+      });
+    });
+
+    it('changePasswordWithOtp revokes all sessions', async () => {
+      jwt.verify.mockResolvedValue({
+        sub: 'user-1',
+        purpose: 'password_change',
+      });
+      prisma.user.update.mockResolvedValue({
+        ...baseUser,
+        passwordHash: 'new-hash',
+      });
+
+      await service.changePasswordWithOtp('pc-token', 'Abcdef1!');
+      expect(refreshTokens.revokeAllForUser).toHaveBeenCalledWith('user-1');
     });
   });
 
