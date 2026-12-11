@@ -131,7 +131,8 @@ function formatEnv(values: Record<string, string>): string {
       ],
     },
     {
-      title: 'Email (Resend)',
+      title:
+        'Email (Resend) — optional in development (OTP logged). Dashboard keys: re_test_ for test mode',
       keys: ['RESEND_API_KEY', 'EMAIL_FROM'],
     },
   ];

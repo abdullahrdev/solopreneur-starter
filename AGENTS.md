@@ -84,7 +84,7 @@ Claude reads **[`CLAUDE.md`](CLAUDE.md)** at the repo root (pointer to this file
 
 - **Port:** `3001` (see `PORT` in env).
 - **Routes:** `GET /health`, `GET /users` — no global `/api` prefix.
-- **Config:** Zod-validated env in `apps/api/src/config/env.schema.ts` via `@nestjs/config`.
+- **Config:** Zod-validated env in `apps/api/src/config/env.schema.ts` via `@nestjs/config`. Provider/OTP secrets are required only when `NODE_ENV=production`; in development/test the API boots without them (email OTP is logged when Resend is unset).
 - **Prisma 7:** Connection URL in root [`prisma.config.ts`](prisma.config.ts), not in `schema.prisma`. Runtime client uses `@prisma/adapter-pg`:
 
   ```ts
@@ -111,23 +111,25 @@ Claude reads **[`CLAUDE.md`](CLAUDE.md)** at the repo root (pointer to this file
 
 ## Testing expectations
 
-| Change type       | Run                                    |
-| ----------------- | -------------------------------------- |
-| API logic         | `pnpm nx run api:test`                 |
-| Web UI/utils      | `pnpm nx run web:test`                 |
-| Shared types      | `pnpm nx run shared:test`              |
-| Cross-cutting     | `pnpm test` + `pnpm typecheck`         |
-| User-facing flows | `pnpm e2e` (needs stack up or compose) |
+| Change type       | Run                                                                       |
+| ----------------- | ------------------------------------------------------------------------- |
+| API logic         | `pnpm nx run api:test`                                                    |
+| Web UI/utils      | `pnpm nx run web:test`                                                    |
+| Shared types      | `pnpm nx run shared:test`                                                 |
+| Cross-cutting     | `pnpm test` + `pnpm typecheck`                                            |
+| User-facing flows | `pnpm e2e` (needs stack up or compose); `pnpm e2e --ui` for Playwright UI |
 
 ## Troubleshooting
 
-| Issue                             | Fix                                                                                        |
-| --------------------------------- | ------------------------------------------------------------------------------------------ |
-| Agent edits wrong app             | Workspace must be repo root; specify `apps/api` vs `apps/web`                              |
-| Prisma types missing              | `pnpm prisma:generate`                                                                     |
-| ESLint on generated client        | Expected — `apps/api/src/generated` is ignored                                             |
-| pre-push fails (no `origin/main`) | First push: `git push --no-verify` once, or rely on pre-push fallback in `.husky/pre-push` |
-| Undo only commit                  | `git update-ref -d HEAD` (not `git reset HEAD~1`)                                          |
+| Issue                             | Fix                                                                                                                                            |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent edits wrong app             | Workspace must be repo root; specify `apps/api` vs `apps/web`                                                                                  |
+| Prisma types missing              | `pnpm prisma:generate`                                                                                                                         |
+| ESLint on generated client        | Expected — `apps/api/src/generated` is ignored                                                                                                 |
+| pre-push fails (no `origin/main`) | First push: `git push --no-verify` once, or rely on pre-push fallback in `.husky/pre-push`                                                     |
+| Playwright UI shows no tests      | UI aborts listing if global setup/`webServer` fails; config skips `webServer` in `--ui`. Ensure api boots (`/health`). Prefer unique locators. |
+| API won’t start (Resend/Stripe)   | In development secrets are optional; production requires them for enabled channels. Set Resend dashboard key (`re_test_` OK) for real email.   |
+| Undo only commit                  | `git update-ref -d HEAD` (not `git reset HEAD~1`)                                                                                              |
 
 ## Forking this starter
 

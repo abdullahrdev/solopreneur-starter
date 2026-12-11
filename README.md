@@ -32,7 +32,7 @@ pnpm exec prisma migrate deploy
 pnpm prisma:seed
 ```
 
-`pnpm configure` writes `.env` (and refreshes `.env.example` docs). Secrets are required only for the providers/channels you enable. (Do not use `pnpm setup` — that is a built-in pnpm shell helper.)
+`pnpm configure` writes `.env` (and refreshes `.env.example` docs). Secrets rules are under [Payments & OTP](#payments--otp). (Do not use `pnpm setup` — that is a built-in pnpm shell helper.)
 
 ### Local development (native)
 
@@ -94,6 +94,17 @@ Configurable via `PAYMENT_PROVIDERS` and `OTP_CHANNELS` (comma lists).
 | Payments | `stripe`, `jazzcash`, `easypaisa` | Stripe = international; JazzCash/EasyPaisa = Pakistan |
 | OTP      | `email`, `whatsapp`               | Email via Resend; WhatsApp via Twilio                 |
 
+### Secrets (dev vs production)
+
+Validated in `apps/api/src/config/env.schema.ts`:
+
+- **`NODE_ENV=production`** — secrets are required for every enabled provider/channel (e.g. `RESEND_API_KEY` + `EMAIL_FROM` when email OTP is on).
+- **`development` / `test`** — the API boots without those secrets so local/e2e can start. Email OTP without Resend is **logged** to the API console (not emailed). Payment/Twilio calls still need real keys when you exercise those paths.
+
+Resend does not ship a public free key like Stripe’s well-known `sk_test_…`. Create a key in the [Resend dashboard](https://resend.com); `re_test_` keys capture mail in Resend’s test inbox without delivering.
+
+**Watch-outs:** local “success” can hide missing credentials until production; staging should use `NODE_ENV=production` (or set secrets) if you want the same hard checks; never treat log-printed OTPs as safe outside a private machine.
+
 API routes:
 
 - `GET /features` — enabled providers/channels + feature flags
@@ -137,8 +148,11 @@ infra/          ECS task definition examples
 pnpm test
 pnpm typecheck
 pnpm build
-pnpm e2e   # starts compose stack when E2E_USE_COMPOSE=true (CI)
+pnpm e2e        # headless; starts api+web (or compose when E2E_USE_COMPOSE=true)
+pnpm e2e --ui   # Playwright UI mode
 ```
+
+Playwright lives in `apps/web-e2e`. Headless runs wait on `webServer` (`/health` + web). UI mode skips Playwright `webServer` so a failed API boot does not blank the test list; Nx still starts api/web via `dependsOn` for `pnpm e2e --ui`. Prefer unique locators (`exact` / heading `level`) when names overlap (e.g. “Starter” vs “Starter Health”).
 
 ## CI/CD
 

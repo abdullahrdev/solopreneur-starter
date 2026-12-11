@@ -7,14 +7,13 @@ const base = {
 };
 
 describe('envSchema', () => {
-  it('requires stripe secrets when stripe is enabled', () => {
-    expect(() =>
-      parseEnv({
-        ...base,
-        PAYMENT_PROVIDERS: 'stripe',
-        OTP_CHANNELS: '',
-      }),
-    ).toThrow(/STRIPE_SECRET_KEY/);
+  it('allows stripe without secrets in development', () => {
+    const env = parseEnv({
+      ...base,
+      PAYMENT_PROVIDERS: 'stripe',
+      OTP_CHANNELS: '',
+    });
+    expect(env.PAYMENT_PROVIDERS).toBe('stripe');
   });
 
   it('allows stripe without secrets in test env', () => {
@@ -27,10 +26,22 @@ describe('envSchema', () => {
     expect(env.PAYMENT_PROVIDERS).toBe('stripe');
   });
 
-  it('requires twilio secrets when whatsapp is enabled', () => {
+  it('requires stripe secrets in production', () => {
     expect(() =>
       parseEnv({
         ...base,
+        NODE_ENV: 'production',
+        PAYMENT_PROVIDERS: 'stripe',
+        OTP_CHANNELS: '',
+      }),
+    ).toThrow(/STRIPE_SECRET_KEY/);
+  });
+
+  it('requires twilio secrets in production when whatsapp is enabled', () => {
+    expect(() =>
+      parseEnv({
+        ...base,
+        NODE_ENV: 'production',
         PAYMENT_PROVIDERS: '',
         OTP_CHANNELS: 'whatsapp',
       }),
@@ -46,7 +57,7 @@ describe('envSchema', () => {
     expect(env.OTP_CHANNELS).toBe('email');
   });
 
-  it('requires resend when email otp is enabled in production', () => {
+  it('requires resend in production when email otp is enabled', () => {
     expect(() =>
       parseEnv({
         ...base,
