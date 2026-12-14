@@ -11,6 +11,7 @@ import {
 } from '@starter/shared';
 import { BillingService } from '../billing/billing.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { quoteCart, type QuoteCoupon } from './cart-quote';
 
 type StockLine = { productKey: string; quantity: number };
 
@@ -126,6 +127,53 @@ export class CartService {
     return this.toDto(cart.id);
   }
 
+  async applyCoupon(
+    code: string,
+    userId?: string,
+    sessionId?: string,
+  ): Promise<CartDto> {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) {
+      throw new BadRequestException('Coupon is invalid');
+    }
+
+    const cart = await this.findOrCreateCart(userId, sessionId);
+    const [coupon, items] = await Promise.all([
+      this.prisma.coupon.findUnique({ where: { code: normalized } }),
+      this.prisma.cartItem.findMany({ where: { cartId: cart.id } }),
+    ]);
+    if (!coupon) {
+      throw new BadRequestException('Coupon is invalid');
+    }
+
+    const quote = this.quoteLines(items, normalized, {
+      type: coupon.type,
+      amount: coupon.amount,
+      currency: coupon.currency,
+      minSpend: coupon.minSpend,
+      active: coupon.active,
+      expiresAt: coupon.expiresAt,
+    });
+    if (quote.couponError) {
+      throw new BadRequestException(quote.couponError);
+    }
+
+    await this.prisma.cart.update({
+      where: { id: cart.id },
+      data: { couponCode: normalized },
+    });
+    return this.toDto(cart.id);
+  }
+
+  async removeCoupon(userId?: string, sessionId?: string): Promise<CartDto> {
+    const cart = await this.findOrCreateCart(userId, sessionId);
+    await this.prisma.cart.update({
+      where: { id: cart.id },
+      data: { couponCode: null },
+    });
+    return this.toDto(cart.id);
+  }
+
   async checkout(
     payload: CartCheckoutPayload,
     userId?: string,
@@ -140,6 +188,7 @@ export class CartService {
       throw new BadRequestException('Cart is empty');
     }
 
+    await this.toDto(cart.id);
     await this.billing.releasePendingForCart(cart.id);
 
     const reserved = await this.prisma.$transaction(async (tx) => {
@@ -271,14 +320,49 @@ export class CartService {
       lineTotal: item.unitAmount * item.quantity,
     }));
 
-    const currency = items[0]?.currency ?? 'usd';
-    const totalAmount = items.reduce((sum, i) => sum + i.lineTotal, 0);
+    const couponCode = cart.couponCode ?? null;
+    const coupon = couponCode
+      ? await this.prisma.coupon.findUnique({ where: { code: couponCode } })
+      : null;
+    const quote = this.quoteLines(
+      items,
+      couponCode,
+      coupon
+        ? {
+            type: coupon.type,
+            amount: coupon.amount,
+            currency: coupon.currency,
+            minSpend: coupon.minSpend,
+            active: coupon.active,
+            expiresAt: coupon.expiresAt,
+          }
+        : null,
+    );
 
     return {
       id: cart.id,
       items,
-      totalAmount,
-      currency,
+      subtotal: quote.subtotal,
+      discount: quote.discount,
+      tax: quote.tax,
+      totalAmount: quote.totalAmount,
+      currency: quote.currency,
+      couponCode,
+      couponError: quote.couponError,
     };
+  }
+
+  private quoteLines(
+    lines: Array<{ unitAmount: number; quantity: number; currency: string }>,
+    couponCode: string | null,
+    coupon: QuoteCoupon | null,
+  ) {
+    try {
+      return quoteCart({ lines, couponCode, coupon });
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'Cart has mixed currencies',
+      );
+    }
   }
 }
