@@ -16,6 +16,8 @@ export interface AuthJwtPayload extends JWTPayload {
   phone?: string | null;
   role?: UserRole;
   purpose?: JwtPurpose;
+  /** Refresh-token family id. Present on access tokens so the client can mark the current session. */
+  sid?: string;
 }
 
 @Injectable()
@@ -35,16 +37,28 @@ export class JwtService {
     phone?: string | null;
     role?: UserRole;
     purpose?: JwtPurpose;
+    /** Session family id. Stored only on access tokens. */
+    sid?: string;
     expiresIn?: string;
   }): Promise<string> {
     const purpose = payload.purpose ?? 'access';
-
-    return new SignJWT({
+    const claims: JWTPayload & {
+      email: string | null;
+      phone: string | null;
+      role: UserRole;
+      purpose: JwtPurpose;
+      sid?: string;
+    } = {
       email: payload.email ?? null,
       phone: payload.phone ?? null,
       role: payload.role ?? 'USER',
       purpose,
-    })
+    };
+    if (purpose === 'access' && payload.sid) {
+      claims.sid = payload.sid;
+    }
+
+    return new SignJWT(claims)
       .setProtectedHeader({ alg: 'HS256' })
       .setSubject(payload.sub)
       .setIssuedAt()

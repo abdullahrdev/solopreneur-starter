@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getApiUrl, getClientFeatureFlags } from '@/lib/features';
 import { SESSION_COOKIE } from '@/lib/session';
+import { AdminShell } from '@/components/admin/admin-shell';
 import { SiteHeader } from '@/components/site-header';
 
 export default async function AdminLayout({
@@ -45,17 +46,7 @@ export default async function AdminLayout({
   return (
     <div className="flex min-h-screen flex-col">
       <SiteHeader />
-      <div className="flex flex-1">
-        <aside className="w-56 border-r p-4">
-          <p className="mb-4 text-sm font-semibold">Admin</p>
-          <nav className="flex flex-col gap-2 text-sm">
-            <Link href="/admin">Overview</Link>
-            <Link href="/admin">Users</Link>
-            <Link href="/">Exit</Link>
-          </nav>
-        </aside>
-        <div className="flex-1 p-6">{children}</div>
-      </div>
+      <AdminShell>{children}</AdminShell>
     </div>
   );
 }

@@ -14,6 +14,7 @@ import type {
   PasswordChangeTokenResponse,
   PasswordLoginResponse,
   UserRole,
+  UserSessionListResponse,
 } from '@starter/shared';
 import { validatePassword } from '@starter/shared';
 import { PrismaService } from '../prisma/prisma.service';
@@ -57,6 +58,7 @@ export class AuthService {
     code: string,
     mfaToken?: string,
     password?: string,
+    userAgent?: string | null,
   ): Promise<AuthTokenResponse | PasswordChangeTokenResponse> {
     const verified = await this.otp.verifyOtpChallenge(challengeId, code);
     let user = verified.user;
@@ -101,7 +103,7 @@ export class AuthService {
       if (payload.purpose !== 'mfa_pending' || payload.sub !== user.id) {
         throw new UnauthorizedException('Invalid MFA token');
       }
-      return this.issueSession(user);
+      return this.issueSession(user, userAgent);
     }
 
     // password_change: issue short-lived token for set-new-password flows (settings / future forced reset).
@@ -208,11 +210,12 @@ export class AuthService {
     }).catch(() => undefined);
     // #endregion
 
-    return this.issueSession(user);
+    return this.issueSession(user, userAgent);
   }
 
   async exchangeOAuth(
     payload: OAuthExchangePayload,
+    userAgent?: string | null,
   ): Promise<AuthTokenResponse> {
     if (!payload.providerAccountId?.trim()) {
       throw new BadRequestException('providerAccountId is required');
@@ -254,12 +257,13 @@ export class AuthService {
       });
     }
 
-    return this.issueSession(user);
+    return this.issueSession(user, userAgent);
   }
 
   async loginWithPassword(
     destination: string,
     password: string,
+    userAgent?: string | null,
   ): Promise<PasswordLoginResponse> {
     const trimmed = destination?.trim();
     if (!trimmed || !password) {
@@ -277,7 +281,7 @@ export class AuthService {
     }
 
     if (!user.twoFactorEnabled) {
-      return this.issueSession(user);
+      return this.issueSession(user, userAgent);
     }
 
     const channel = this.preferredOtpChannel(user);
@@ -365,7 +369,11 @@ export class AuthService {
     return this.toAuthUser(updated);
   }
 
-  async resetPassword(resetToken: string, password: string) {
+  async resetPassword(
+    resetToken: string,
+    password: string,
+    userAgent?: string | null,
+  ) {
     this.assertPasswordPolicy(password);
     let payload;
     try {
@@ -384,7 +392,7 @@ export class AuthService {
     });
 
     await this.refreshTokens.revokeAllForUser(user.id);
-    return this.issueSession(user);
+    return this.issueSession(user, userAgent);
   }
 
   async updateTwoFactor(userId: string, enabled: boolean): Promise<AuthUser> {
@@ -406,11 +414,14 @@ export class AuthService {
     return this.toAuthUser(user);
   }
 
-  async refresh(refreshToken: string): Promise<AuthTokenResponse> {
+  async refresh(
+    refreshToken: string,
+    userAgent?: string | null,
+  ): Promise<AuthTokenResponse> {
     if (!refreshToken?.trim()) {
       throw new BadRequestException('refreshToken is required');
     }
-    const pair = await this.refreshTokens.rotate(refreshToken);
+    const pair = await this.refreshTokens.rotate(refreshToken, userAgent);
     const user = await this.requireUser(pair.userId);
     return {
       accessToken: pair.accessToken,
@@ -429,16 +440,36 @@ export class AuthService {
     return this.refreshTokens.revokeAllForUser(userId);
   }
 
-  private async issueSession(user: {
-    id: string;
-    email: string | null;
-    phone: string | null;
-    name: string | null;
-    role: string;
-    passwordHash?: string | null;
-    twoFactorEnabled?: boolean;
-  }): Promise<AuthTokenResponse> {
-    const pair = await this.refreshTokens.issueTokenPair(user);
+  listSessions(
+    userId: string,
+    currentSid?: string,
+  ): Promise<UserSessionListResponse> {
+    return this.refreshTokens
+      .listSessionsForUser(userId, currentSid)
+      .then((sessions) => ({ sessions }));
+  }
+
+  revokeSession(userId: string, sessionId: string, currentSid?: string) {
+    return this.refreshTokens.revokeSessionForUser(
+      userId,
+      sessionId,
+      currentSid,
+    );
+  }
+
+  private async issueSession(
+    user: {
+      id: string;
+      email: string | null;
+      phone: string | null;
+      name: string | null;
+      role: string;
+      passwordHash?: string | null;
+      twoFactorEnabled?: boolean;
+    },
+    userAgent?: string | null,
+  ): Promise<AuthTokenResponse> {
+    const pair = await this.refreshTokens.issueTokenPair(user, userAgent);
     return {
       accessToken: pair.accessToken,
       refreshToken: pair.refreshToken,

@@ -1,4 +1,8 @@
-import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { hash } from 'bcryptjs';
 
 jest.mock('./jwt.service', () => ({
@@ -44,6 +48,8 @@ describe('AuthService', () => {
     logout: jest.fn(),
     revokeAllForUser: jest.fn(),
     revokeFamily: jest.fn(),
+    listSessionsForUser: jest.fn(),
+    revokeSessionForUser: jest.fn(),
   };
 
   let service: AuthService;
@@ -326,6 +332,51 @@ describe('AuthService', () => {
     it('logout delegates to refresh token service', async () => {
       await service.logout('refresh-token');
       expect(refreshTokens.logout).toHaveBeenCalledWith('refresh-token');
+    });
+
+    it('listSessions returns the current user sessions', async () => {
+      refreshTokens.listSessionsForUser.mockResolvedValue([
+        {
+          id: 'rt-1',
+          createdAt: '2026-12-01T00:00:00.000Z',
+          lastUsedAt: '2026-12-02T00:00:00.000Z',
+          userAgent: 'Browser/1',
+          current: true,
+        },
+      ]);
+
+      await expect(service.listSessions('user-1', 'family-1')).resolves.toEqual(
+        {
+          sessions: [
+            {
+              id: 'rt-1',
+              createdAt: '2026-12-01T00:00:00.000Z',
+              lastUsedAt: '2026-12-02T00:00:00.000Z',
+              userAgent: 'Browser/1',
+              current: true,
+            },
+          ],
+        },
+      );
+      expect(refreshTokens.listSessionsForUser).toHaveBeenCalledWith(
+        'user-1',
+        'family-1',
+      );
+    });
+
+    it('revokeSession surfaces not-found for a foreign session', async () => {
+      refreshTokens.revokeSessionForUser.mockRejectedValue(
+        new NotFoundException('Session not found'),
+      );
+
+      await expect(
+        service.revokeSession('user-1', 'rt-other', 'family-1'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(refreshTokens.revokeSessionForUser).toHaveBeenCalledWith(
+        'user-1',
+        'rt-other',
+        'family-1',
+      );
     });
 
     it('resetPassword revokes sessions then issues a new pair', async () => {

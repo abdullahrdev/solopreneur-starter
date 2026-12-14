@@ -83,7 +83,7 @@ Claude reads **[`CLAUDE.md`](CLAUDE.md)** at the repo root (pointer to this file
 ### API (`apps/api`)
 
 - **Port:** `3001` (see `PORT` in env).
-- **Routes:** `GET /health`, `GET /users` — no global `/api` prefix.
+- **Routes:** no global `/api` prefix. See the route list in [`README.md`](README.md) (`GET /health`, auth, admin, cart, billing).
 - **Config:** Zod-validated env in `apps/api/src/config/env.schema.ts` via `@nestjs/config`. Provider/OTP secrets are required only when `NODE_ENV=production`; in development/test the API boots without them (email OTP is logged when Resend is unset).
 - **Prisma 7:** Connection URL in root [`prisma.config.ts`](prisma.config.ts), not in `schema.prisma`. Runtime client uses `@prisma/adapter-pg`:
 
