@@ -30,6 +30,36 @@ async function main() {
       role: 'ADMIN',
     },
   });
+
+  const products = [
+    {
+      key: 'starter_plan',
+      name: 'Starter Plan',
+      unitAmount: 2900,
+      currency: 'usd',
+      stock: 10,
+    },
+    {
+      key: 'pro_plan',
+      name: 'Pro Plan',
+      unitAmount: 7900,
+      currency: 'usd',
+      stock: 10,
+    },
+  ];
+
+  for (const product of products) {
+    await prisma.product.upsert({
+      where: { key: product.key },
+      update: {
+        name: product.name,
+        unitAmount: product.unitAmount,
+        currency: product.currency,
+        stock: product.stock,
+      },
+      create: product,
+    });
+  }
 }
 
 main()

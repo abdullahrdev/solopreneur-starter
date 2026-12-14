@@ -1,0 +1,244 @@
+import React from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { CartClient } from '../src/components/cart/cart-client';
+
+function json(body: unknown, status = 200) {
+  return Promise.resolve({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  });
+}
+
+function cart(quantity: number) {
+  return {
+    id: 'cart1',
+    items: [
+      {
+        id: 'item1',
+        productKey: 'starter_plan',
+        name: 'Starter Plan',
+        quantity,
+        unitAmount: 2900,
+        currency: 'usd',
+        lineTotal: 2900 * quantity,
+      },
+    ],
+    totalAmount: 2900 * quantity,
+    currency: 'usd',
+  };
+}
+
+describe('CartClient stock errors', () => {
+  const fetchMock = jest.fn();
+
+  beforeEach(() => {
+    fetchMock.mockImplementation((input: RequestInfo, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/products')) {
+        return json([
+          {
+            key: 'starter_plan',
+            name: 'Starter Plan',
+            unitAmount: 2900,
+            currency: 'usd',
+            stock: 10,
+          },
+        ]);
+      }
+      if (url.includes('/cart/items/')) {
+        const body = JSON.parse(String(init?.body)) as { quantity: number };
+        if (body.quantity > 10) {
+          return json({ message: 'Insufficient stock for Starter Plan' }, 400);
+        }
+        return json(cart(body.quantity));
+      }
+      if (url.endsWith('/cart/checkout/cancel')) return json(cart(10));
+      if (url.endsWith('/cart/checkout')) {
+        return json({ checkoutUrl: 'about:blank' });
+      }
+      if (url.endsWith('/cart')) return json(cart(10));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+    global.fetch = fetchMock as typeof fetch;
+    document.cookie = 'starter_guest_session=guest-1';
+    window.history.pushState(null, '', '/cart');
+  });
+
+  it('clears an insufficient-stock error after the quantity becomes valid', async () => {
+    render(<CartClient />);
+
+    expect(await screen.findByText('10')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '+' }));
+
+    expect(
+      await screen.findByText('Insufficient stock for Starter Plan'),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '-' })).toBeEnabled();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '-' }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Insufficient stock for Starter Plan'),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText('9')).toBeInTheDocument();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Checkout' })).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Checkout' }));
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some((call) =>
+          String(call[0]).endsWith('/cart/checkout'),
+        ),
+      ).toBe(true);
+    });
+    expect(
+      screen.queryByText('Insufficient stock for Starter Plan'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps Checkout enabled while the quantity is updating', async () => {
+    let releaseQuantity: (() => void) | undefined;
+    fetchMock.mockImplementation((input: RequestInfo, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/products')) {
+        return json([
+          {
+            key: 'starter_plan',
+            name: 'Starter Plan',
+            unitAmount: 2900,
+            currency: 'usd',
+            stock: 10,
+          },
+        ]);
+      }
+      if (url.includes('/cart/items/')) {
+        const body = JSON.parse(String(init?.body)) as { quantity: number };
+        return new Promise((resolve) => {
+          releaseQuantity = () => {
+            resolve({
+              ok: true,
+              status: 200,
+              json: async () => cart(body.quantity),
+            });
+          };
+        });
+      }
+      if (url.endsWith('/cart')) return json(cart(10));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+    expect(await screen.findByText('10')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '-' }));
+
+    await waitFor(() => {
+      expect(releaseQuantity).toBeDefined();
+    });
+    expect(screen.getByRole('button', { name: 'Checkout' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '-' })).toBeDisabled();
+
+    releaseQuantity?.();
+    await waitFor(() => {
+      expect(screen.getByText('9')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Checkout' })).toBeEnabled();
+  });
+
+  it('keeps cart lines in place when a quantity update returns them reversed', async () => {
+    const line = (
+      id: string,
+      name: string,
+      productKey: string,
+      quantity: number,
+      unitAmount: number,
+    ) => ({
+      id,
+      productKey,
+      name,
+      quantity,
+      unitAmount,
+      currency: 'usd',
+      lineTotal: unitAmount * quantity,
+    });
+    const cartBody = (starterQty: number, reversed: boolean) => {
+      const items = [
+        line('starter', 'Starter Plan', 'starter_plan', starterQty, 2900),
+        line('pro', 'Pro Plan', 'pro_plan', 2, 7900),
+      ];
+      const ordered = reversed ? [...items].reverse() : items;
+      return {
+        id: 'cart1',
+        items: ordered,
+        totalAmount: ordered.reduce((sum, item) => sum + item.lineTotal, 0),
+        currency: 'usd',
+      };
+    };
+
+    fetchMock.mockImplementation((input: RequestInfo) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/products')) {
+        return json([
+          {
+            key: 'pro_plan',
+            name: 'Pro Plan',
+            unitAmount: 7900,
+            currency: 'usd',
+            stock: 5,
+          },
+          {
+            key: 'starter_plan',
+            name: 'Starter Plan',
+            unitAmount: 2900,
+            currency: 'usd',
+            stock: 10,
+          },
+        ]);
+      }
+      if (url.includes('/cart/items/')) return json(cartBody(2, true));
+      if (url.endsWith('/cart')) return json(cartBody(1, false));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+    expect(await screen.findByText('1')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: '+' })[0]);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('2')).toHaveLength(2);
+    });
+    const names = screen
+      .getAllByText(/^(Starter Plan|Pro Plan)$/)
+      .map((node) => node.textContent);
+    expect(names).toEqual(['Starter Plan', 'Pro Plan']);
+  });
+
+  it('releases stock when the customer cancels checkout', async () => {
+    window.history.pushState(
+      null,
+      '',
+      '/cart?checkout=cancelled&paymentId=pay1',
+    );
+
+    render(<CartClient />);
+
+    await waitFor(() => {
+      const cancel = fetchMock.mock.calls.find((call) =>
+        String(call[0]).endsWith('/cart/checkout/cancel'),
+      );
+      expect(cancel).toBeTruthy();
+      const init = cancel?.[1] as RequestInit;
+      expect(init.method).toBe('POST');
+      expect(JSON.parse(String(init.body))).toEqual({ paymentId: 'pay1' });
+    });
+  });
+});

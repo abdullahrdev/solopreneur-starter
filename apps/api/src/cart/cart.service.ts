@@ -4,7 +4,6 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
-  DEMO_PRODUCTS,
   type AddCartItemPayload,
   type CartCheckoutPayload,
   type CartDto,
@@ -12,6 +11,8 @@ import {
 } from '@starter/shared';
 import { BillingService } from '../billing/billing.service';
 import { PrismaService } from '../prisma/prisma.service';
+
+type StockLine = { productKey: string; quantity: number };
 
 @Injectable()
 export class CartService {
@@ -30,12 +31,27 @@ export class CartService {
     userId?: string,
     sessionId?: string,
   ): Promise<CartDto> {
-    const product = DEMO_PRODUCTS.find((p) => p.key === payload.productKey);
+    await this.billing.releaseExpiredReservations();
+    const product = await this.prisma.product.findUnique({
+      where: { key: payload.productKey },
+    });
     if (!product) {
       throw new BadRequestException(`Unknown product: ${payload.productKey}`);
     }
     const quantity = Math.max(1, Math.trunc(payload.quantity ?? 1));
     const cart = await this.findOrCreateCart(userId, sessionId);
+    const existing = await this.prisma.cartItem.findUnique({
+      where: {
+        cartId_productKey: {
+          cartId: cart.id,
+          productKey: product.key,
+        },
+      },
+    });
+    const nextQty = (existing?.quantity ?? 0) + quantity;
+    if (nextQty > product.stock) {
+      throw new BadRequestException(`Insufficient stock for ${product.name}`);
+    }
 
     await this.prisma.cartItem.upsert({
       where: {
@@ -67,6 +83,7 @@ export class CartService {
     userId?: string,
     sessionId?: string,
   ): Promise<CartDto> {
+    await this.billing.releaseExpiredReservations();
     const cart = await this.findOrCreateCart(userId, sessionId);
     const item = await this.prisma.cartItem.findFirst({
       where: { id: itemId, cartId: cart.id },
@@ -79,6 +96,15 @@ export class CartService {
     if (nextQty <= 0) {
       await this.prisma.cartItem.delete({ where: { id: itemId } });
     } else {
+      const product = await this.prisma.product.findUnique({
+        where: { key: item.productKey },
+      });
+      if (!product) {
+        throw new BadRequestException(`Unknown product: ${item.productKey}`);
+      }
+      if (nextQty > product.stock) {
+        throw new BadRequestException(`Insufficient stock for ${product.name}`);
+      }
       await this.prisma.cartItem.update({
         where: { id: itemId },
         data: { quantity: nextQty },
@@ -105,22 +131,87 @@ export class CartService {
     userId?: string,
     sessionId?: string,
   ) {
-    const dto = await this.getCart(userId, sessionId);
-    if (!dto.items.length) {
+    await this.billing.releaseExpiredReservations();
+    const cart = await this.findOrCreateCart(userId, sessionId);
+    const lines = await this.prisma.cartItem.findMany({
+      where: { cartId: cart.id },
+    });
+    if (!lines.length) {
       throw new BadRequestException('Cart is empty');
     }
 
-    const description = dto.items
-      .map((i) => `${i.name} x${i.quantity}`)
-      .join(', ');
+    await this.billing.releasePendingForCart(cart.id);
 
-    return this.billing.createCheckout({
-      provider: payload.provider,
-      amount: dto.totalAmount,
-      currency: dto.currency,
-      description,
-      userId,
+    const reserved = await this.prisma.$transaction(async (tx) => {
+      const current = await tx.cartItem.findMany({
+        where: { cartId: cart.id },
+      });
+      if (!current.length) {
+        throw new BadRequestException('Cart is empty');
+      }
+      for (const item of current) {
+        const result = await tx.product.updateMany({
+          where: {
+            key: item.productKey,
+            stock: { gte: item.quantity },
+          },
+          data: { stock: { decrement: item.quantity } },
+        });
+        if (result.count !== 1) {
+          const product = await tx.product.findUnique({
+            where: { key: item.productKey },
+          });
+          throw new BadRequestException(
+            product
+              ? `Insufficient stock for ${product.name}`
+              : `Unknown product: ${item.productKey}`,
+          );
+        }
+      }
+      return current;
     });
+
+    try {
+      const dto = await this.toDto(cart.id);
+      return await this.billing.createCheckout({
+        provider: payload.provider,
+        amount: dto.totalAmount,
+        currency: dto.currency,
+        description: dto.items
+          .map((i) => `${i.name} x${i.quantity}`)
+          .join(', '),
+        userId,
+        reservation: {
+          cartId: cart.id,
+          lines: reserved.map((item) => ({
+            productKey: item.productKey,
+            quantity: item.quantity,
+          })),
+        },
+      });
+    } catch (error) {
+      await this.restoreStock(reserved);
+      throw error;
+    }
+  }
+
+  async cancelCheckout(
+    paymentId: string,
+    userId?: string,
+    sessionId?: string,
+  ): Promise<CartDto> {
+    const cart = await this.findOrCreateCart(userId, sessionId);
+    await this.billing.cancelCheckout(paymentId, cart.id);
+    return this.toDto(cart.id);
+  }
+
+  private async restoreStock(lines: StockLine[]) {
+    for (const item of lines) {
+      await this.prisma.product.updateMany({
+        where: { key: item.productKey },
+        data: { stock: { increment: item.quantity } },
+      });
+    }
   }
 
   private async findOrCreateCart(userId?: string, sessionId?: string) {
@@ -148,24 +239,37 @@ export class CartService {
   private async toDto(cartId: string): Promise<CartDto> {
     const cart = await this.prisma.cart.findUnique({
       where: { id: cartId },
-      include: { items: true },
+      include: {
+        items: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+      },
     });
     if (!cart) {
       throw new NotFoundException('Cart not found');
     }
 
-    const items: CartItemDto[] = cart.items.map((item) => {
-      const product = DEMO_PRODUCTS.find((p) => p.key === item.productKey);
-      return {
-        id: item.id,
-        productKey: item.productKey,
-        name: product?.name ?? item.productKey,
-        quantity: item.quantity,
-        unitAmount: item.unitAmount,
-        currency: item.currency,
-        lineTotal: item.unitAmount * item.quantity,
-      };
+    const products = await this.prisma.product.findMany({
+      where: { key: { in: cart.items.map((item) => item.productKey) } },
     });
+    const names = new Map(
+      products.map((product) => [product.key, product.name]),
+    );
+
+    const orderedItems = [...cart.items].sort((a, b) => {
+      const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      if (aTime !== bTime) return aTime - bTime;
+      return a.id.localeCompare(b.id);
+    });
+
+    const items: CartItemDto[] = orderedItems.map((item) => ({
+      id: item.id,
+      productKey: item.productKey,
+      name: names.get(item.productKey) ?? item.productKey,
+      quantity: item.quantity,
+      unitAmount: item.unitAmount,
+      currency: item.currency,
+      lineTotal: item.unitAmount * item.quantity,
+    }));
 
     const currency = items[0]?.currency ?? 'usd';
     const totalAmount = items.reduce((sum, i) => sum + i.lineTotal, 0);
