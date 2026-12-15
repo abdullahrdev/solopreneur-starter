@@ -10,7 +10,9 @@ function json(body: unknown, status = 200) {
   });
 }
 
-function cart(quantity: number) {
+function cart(quantity: number, discount = 0) {
+  const subtotal = 2900 * quantity;
+  const tax = Math.round(((subtotal - discount) * 10) / 100);
   return {
     id: 'cart1',
     items: [
@@ -24,8 +26,13 @@ function cart(quantity: number) {
         lineTotal: 2900 * quantity,
       },
     ],
-    totalAmount: 2900 * quantity,
+    subtotal,
+    discount,
+    tax,
+    totalAmount: subtotal - discount + tax,
     currency: 'usd',
+    couponCode: null as string | null,
+    couponError: null as string | null,
   };
 }
 
@@ -65,6 +72,7 @@ describe('CartClient stock errors', () => {
     global.fetch = fetchMock as typeof fetch;
     document.cookie = 'starter_guest_session=guest-1';
     window.history.pushState(null, '', '/cart');
+    process.env.NEXT_PUBLIC_PAYMENT_PROVIDERS = 'stripe';
   });
 
   it('clears an insufficient-stock error after the quantity becomes valid', async () => {
@@ -146,6 +154,7 @@ describe('CartClient stock errors', () => {
     });
     expect(screen.getByRole('button', { name: 'Checkout' })).toBeEnabled();
     expect(screen.getByRole('button', { name: '-' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Starter Plan/ })).toBeEnabled();
 
     releaseQuantity?.();
     await waitFor(() => {
@@ -176,11 +185,18 @@ describe('CartClient stock errors', () => {
         line('pro', 'Pro Plan', 'pro_plan', 2, 7900),
       ];
       const ordered = reversed ? [...items].reverse() : items;
+      const subtotal = ordered.reduce((sum, item) => sum + item.lineTotal, 0);
+      const tax = Math.round((subtotal * 10) / 100);
       return {
         id: 'cart1',
         items: ordered,
-        totalAmount: ordered.reduce((sum, item) => sum + item.lineTotal, 0),
+        subtotal,
+        discount: 0,
+        tax,
+        totalAmount: subtotal + tax,
         currency: 'usd',
+        couponCode: null,
+        couponError: null,
       };
     };
 
@@ -252,7 +268,7 @@ describe('CartClient stock errors', () => {
 
     render(<CartClient />);
     expect(await screen.findByText('12')).toBeInTheDocument();
-    expect(screen.getByText(/Total: 348.00 USD/)).toBeInTheDocument();
+    expect(screen.getByText(/Total: 382.80 USD/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
@@ -293,7 +309,7 @@ describe('CartClient stock errors', () => {
 
     expect(
       await screen.findByRole('button', {
-        name: 'Starter Plan ($29.00) · Out of Stock',
+        name: 'Starter Plan (29.00 USD) · Out of Stock',
       }),
     ).toBeDisabled();
     expect(screen.getByText('Out of Stock')).toBeInTheDocument();
@@ -405,5 +421,253 @@ describe('CartClient stock errors', () => {
       expect(init.method).toBe('POST');
       expect(JSON.parse(String(init.body))).toEqual({ paymentId: 'pay1' });
     });
+    expect(await screen.findByText('Payment Cancelled')).toBeInTheDocument();
+  });
+
+  it('applies a coupon and shows the price breakdown', async () => {
+    fetchMock.mockImplementation((input: RequestInfo, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/products')) {
+        return json([
+          {
+            key: 'starter_plan',
+            name: 'Starter Plan',
+            unitAmount: 2900,
+            currency: 'usd',
+            stock: 10,
+          },
+        ]);
+      }
+      if (url.endsWith('/cart/coupon') && init?.method === 'POST') {
+        return json({ ...cart(1, 290), couponCode: 'SAVE10' });
+      }
+      if (url.endsWith('/cart')) return json(cart(1));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+    expect(await screen.findByText('Subtotal: 29.00 USD')).toBeInTheDocument();
+    expect(screen.getByText('Tax: 2.90 USD')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Coupon code'), {
+      target: { value: 'save10' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    expect(await screen.findByText('Applied: SAVE10')).toBeInTheDocument();
+    expect(screen.getByText('Discount: 2.90 USD')).toBeInTheDocument();
+    expect(screen.getByText('Tax: 2.61 USD')).toBeInTheDocument();
+    expect(screen.getByText('Total: 28.71 USD')).toBeInTheDocument();
+  });
+
+  it('shows an error when the coupon code is invalid', async () => {
+    fetchMock.mockImplementation((input: RequestInfo, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/products')) return json([]);
+      if (url.endsWith('/cart/coupon') && init?.method === 'POST') {
+        return json({ message: 'Coupon is invalid' }, 400);
+      }
+      if (url.endsWith('/cart')) return json(cart(1));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+    expect(await screen.findByLabelText('Coupon code')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Coupon code'), {
+      target: { value: 'NOPE' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    expect(await screen.findByText('Coupon is invalid')).toBeInTheDocument();
+  });
+
+  it('shows USD totals for Stripe and PKR totals for JazzCash', async () => {
+    process.env.NEXT_PUBLIC_PAYMENT_PROVIDERS = 'stripe,jazzcash';
+    fetchMock.mockImplementation((input: RequestInfo) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/features')) return json({ usdToPkrRate: 280 });
+      if (url.endsWith('/products')) {
+        return json([
+          {
+            key: 'starter_plan',
+            name: 'Starter Plan',
+            unitAmount: 2900,
+            currency: 'usd',
+            stock: 10,
+          },
+        ]);
+      }
+      if (url.endsWith('/cart')) return json(cart(1));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+
+    expect(await screen.findByText('Subtotal: 29.00 USD')).toBeInTheDocument();
+    expect(screen.getByText('Discount: 0.00 USD')).toBeInTheDocument();
+    expect(screen.getByText('Tax: 2.90 USD')).toBeInTheDocument();
+    expect(screen.getByText('Total: 31.90 USD')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', {
+        name: 'Starter Plan (29.00 USD) · 10 in stock',
+      }),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('combobox'), {
+      target: { value: 'jazzcash' },
+    });
+
+    expect(
+      await screen.findByText('Subtotal: 8120.00 PKR'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Discount: 0.00 PKR')).toBeInTheDocument();
+    expect(screen.getByText('Tax: 812.00 PKR')).toBeInTheDocument();
+    expect(screen.getByText('Total: 8932.00 PKR')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', {
+        name: 'Starter Plan (29.00 USD) · 10 in stock',
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it('does not show a PKR total when the wallet rate is missing', async () => {
+    process.env.NEXT_PUBLIC_PAYMENT_PROVIDERS = 'stripe,jazzcash';
+    fetchMock.mockImplementation((input: RequestInfo) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/features')) return json({ usdToPkrRate: null });
+      if (url.endsWith('/products')) {
+        return json([
+          {
+            key: 'starter_plan',
+            name: 'Starter Plan',
+            unitAmount: 2900,
+            currency: 'usd',
+            stock: 10,
+          },
+        ]);
+      }
+      if (url.endsWith('/cart')) return json(cart(1));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+    expect(await screen.findByText('Total: 31.90 USD')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('combobox'), {
+      target: { value: 'jazzcash' },
+    });
+
+    expect(
+      await screen.findByText(
+        'USD to PKR rate is unavailable. Wallet totals cannot be shown.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/\d+\.\d{2} PKR/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Checkout' })).toBeDisabled();
+  });
+
+  it('explains that Stripe cannot charge a PKR cart', async () => {
+    fetchMock.mockImplementation((input: RequestInfo) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/features')) return json({ usdToPkrRate: 280 });
+      if (url.endsWith('/products')) return json([]);
+      if (url.endsWith('/cart')) {
+        return json({
+          ...cart(1),
+          items: [
+            {
+              ...cart(1).items[0],
+              unitAmount: 50000,
+              currency: 'pkr',
+              lineTotal: 50000,
+            },
+          ],
+          subtotal: 50000,
+          discount: 0,
+          tax: 5000,
+          totalAmount: 55000,
+          currency: 'pkr',
+        });
+      }
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+
+    expect(
+      await screen.findByText('Stripe does not support PKR checkout.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'USD to PKR rate is unavailable. Wallet totals cannot be shown.',
+      ),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Total: 550.00 PKR')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Checkout' })).toBeDisabled();
+  });
+
+  it('shows PKR totals for a PKR cart on JazzCash without a rate', async () => {
+    process.env.NEXT_PUBLIC_PAYMENT_PROVIDERS = 'jazzcash';
+    fetchMock.mockImplementation((input: RequestInfo) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/features')) return json({ usdToPkrRate: null });
+      if (url.endsWith('/products')) return json([]);
+      if (url.endsWith('/cart')) {
+        return json({
+          ...cart(1),
+          items: [
+            {
+              ...cart(1).items[0],
+              unitAmount: 50000,
+              currency: 'pkr',
+              lineTotal: 50000,
+            },
+          ],
+          subtotal: 50000,
+          discount: 0,
+          tax: 5000,
+          totalAmount: 55000,
+          currency: 'pkr',
+        });
+      }
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+
+    expect(await screen.findByText('Total: 550.00 PKR')).toBeInTheDocument();
+    expect(screen.getByText('Subtotal: 500.00 PKR')).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'USD to PKR rate is unavailable. Wallet totals cannot be shown.',
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Stripe does not support PKR checkout.'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Checkout' })).toBeEnabled();
+  });
+
+  it('shows a success message after checkout=success without cancelling', async () => {
+    window.history.pushState(null, '', '/cart?checkout=success&paymentId=pay1');
+
+    render(<CartClient />);
+
+    expect(
+      await screen.findByText(
+        'Payment received. Your checkout was successful.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some((call) =>
+        String(call[0]).endsWith('/cart/checkout/cancel'),
+      ),
+    ).toBe(false);
   });
 });

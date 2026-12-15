@@ -12,6 +12,11 @@ enum Role {
   ADMIN
 }
 
+enum CouponType {
+  PERCENT
+  FIXED
+}
+
 model User {
   id                String         @id @default(cuid())
   email             String?        @unique
@@ -129,14 +134,28 @@ model Product {
   updatedAt  DateTime @updatedAt
 }
 
-model Cart {
+model Coupon {
   id        String     @id @default(cuid())
-  userId    String?
-  user      User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  sessionId String?
+  code      String     @unique
+  type      CouponType
+  amount    Int
+  currency  String?
+  minSpend  Int        @default(0)
+  active    Boolean    @default(true)
+  expiresAt DateTime?
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
-  items     CartItem[]
+}
+
+model Cart {
+  id         String     @id @default(cuid())
+  userId     String?
+  user       User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId  String?
+  couponCode String?
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+  items      CartItem[]
 
   @@index([userId])
   @@index([sessionId])

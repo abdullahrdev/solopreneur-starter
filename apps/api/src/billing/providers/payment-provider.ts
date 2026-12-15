@@ -9,10 +9,21 @@ export interface CheckoutContext {
   frontendUrl: string;
 }
 
+export interface WalletFormInput {
+  paymentId: string;
+  providerRef: string;
+  amount: number;
+  currency: string;
+  description?: string;
+}
+
 export interface WebhookResult {
   providerRef: string;
   status: 'pending' | 'completed' | 'failed' | 'cancelled' | 'refunded';
   metadata?: Record<string, unknown>;
+  /** Minor units from a verified wallet callback. Stripe webhooks omit this. */
+  amount?: number;
+  currency?: string;
 }
 
 export interface PaymentProvider {
@@ -35,4 +46,6 @@ export interface PaymentProvider {
   expireCheckout?(
     providerRef: string,
   ): Promise<'complete' | 'expired' | 'unpaid' | 'unknown'>;
+  /** HTML auto-post form. Credentials stay in the form body, never in the URL. */
+  renderCheckoutForm?(input: WalletFormInput): string;
 }

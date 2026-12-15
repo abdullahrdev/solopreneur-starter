@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseUsdToPkrRate } from '@starter/shared';
 
 const boolish = z.string().optional();
 
@@ -16,6 +17,8 @@ export const envSchema = z
     OTP_TTL_SECONDS: z.coerce.number().int().positive().default(300),
     PAYMENT_PROVIDERS: z.string().default('stripe'),
     OTP_CHANNELS: z.string().default('email'),
+    /** Fallback PKR rupees per 1 USD when Frankfurter has no fresh rate. */
+    USD_TO_PKR_RATE: z.string().optional(),
 
     FEATURE_RBAC_ADMIN: boolish,
     FEATURE_OAUTH_GOOGLE: boolish,
@@ -123,6 +126,11 @@ export const envSchema = z
         'EASYPAISA_RETURN_URL',
         'Required when easypaisa is enabled',
       );
+      requireWhen(
+        true,
+        'EASYPAISA_POST_URL',
+        'Required when easypaisa is enabled',
+      );
     }
     if (channels.includes('whatsapp')) {
       requireWhen(
@@ -144,6 +152,25 @@ export const envSchema = z
     if (channels.includes('email') && env.NODE_ENV === 'production') {
       requireWhen(true, 'RESEND_API_KEY', 'Required when email OTP is enabled');
       requireWhen(true, 'EMAIL_FROM', 'Required when email OTP is enabled');
+    }
+
+    const rateInput = env.USD_TO_PKR_RATE?.trim() ?? '';
+    const usdToPkrRate = rateInput ? parseUsdToPkrRate(rateInput) : null;
+    const walletEnabled =
+      payments.includes('jazzcash') || payments.includes('easypaisa');
+    if (rateInput && usdToPkrRate === null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['USD_TO_PKR_RATE'],
+        message: 'USD_TO_PKR_RATE must be a positive number',
+      });
+    } else if (requireSecrets && walletEnabled && usdToPkrRate === null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['USD_TO_PKR_RATE'],
+        message:
+          'USD_TO_PKR_RATE is required when a Pakistan wallet is enabled',
+      });
     }
 
     for (const payment of payments) {

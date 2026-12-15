@@ -81,6 +81,70 @@ describe('envSchema', () => {
     expect(env.STRIPE_SECRET_KEY).toBe('sk_test');
   });
 
+  it('allows production stripe without a usd to pkr rate', () => {
+    const env = parseEnv({
+      ...base,
+      NODE_ENV: 'production',
+      PAYMENT_PROVIDERS: 'stripe',
+      OTP_CHANNELS: '',
+      STRIPE_SECRET_KEY: 'sk_test',
+      STRIPE_WEBHOOK_SECRET: 'whsec',
+    });
+    expect(env.PAYMENT_PROVIDERS).toBe('stripe');
+    expect(env.USD_TO_PKR_RATE).toBeUndefined();
+  });
+
+  it('requires a positive usd to pkr rate in production when a wallet is enabled', () => {
+    expect(() =>
+      parseEnv({
+        ...base,
+        NODE_ENV: 'production',
+        PAYMENT_PROVIDERS: 'jazzcash',
+        OTP_CHANNELS: '',
+        JAZZCASH_MERCHANT_ID: 'merchant',
+        JAZZCASH_PASSWORD: 'password',
+        JAZZCASH_INTEGRITY_SALT: 'salt',
+        JAZZCASH_RETURN_URL: 'http://localhost:3001/billing/callbacks/jazzcash',
+      }),
+    ).toThrow(/USD_TO_PKR_RATE/);
+  });
+
+  it('requires the easypaisa post url in production', () => {
+    expect(() =>
+      parseEnv({
+        ...base,
+        NODE_ENV: 'production',
+        PAYMENT_PROVIDERS: 'easypaisa',
+        OTP_CHANNELS: '',
+        EASYPAISA_STORE_ID: 'store',
+        EASYPAISA_HASH_KEY: 'hash',
+        EASYPAISA_RETURN_URL:
+          'http://localhost:3001/billing/callbacks/easypaisa',
+        USD_TO_PKR_RATE: '280',
+      }),
+    ).toThrow(/EASYPAISA_POST_URL/);
+  });
+
+  it('rejects an invalid usd to pkr rate', () => {
+    expect(() =>
+      parseEnv({
+        ...base,
+        PAYMENT_PROVIDERS: 'stripe',
+        OTP_CHANNELS: '',
+        USD_TO_PKR_RATE: 'abc',
+      }),
+    ).toThrow(/USD_TO_PKR_RATE must be a positive number/);
+  });
+
+  it('allows a wallet without a rate in development', () => {
+    const env = parseEnv({
+      ...base,
+      PAYMENT_PROVIDERS: 'easypaisa',
+      OTP_CHANNELS: '',
+    });
+    expect(env.USD_TO_PKR_RATE).toBeUndefined();
+  });
+
   it('rejects unknown payment providers', () => {
     expect(() =>
       parseEnv({

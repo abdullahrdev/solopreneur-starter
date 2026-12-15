@@ -6,6 +6,7 @@ import type { Env } from '../../config/env.schema';
 import type {
   CheckoutContext,
   PaymentProvider,
+  WalletFormInput,
   WebhookResult,
 } from './payment-provider';
 
@@ -19,41 +20,56 @@ export class EasyPaisaProvider implements PaymentProvider {
     input: CheckoutRequest,
     context: CheckoutContext,
   ): Promise<CheckoutResponse> {
-    const storeId = this.config.get('EASYPAISA_STORE_ID', { infer: true });
-    const hashKey = this.config.get('EASYPAISA_HASH_KEY', { infer: true });
-    const returnUrl = this.config.get('EASYPAISA_RETURN_URL', { infer: true });
-    const postUrl =
-      this.config.get('EASYPAISA_POST_URL', { infer: true }) ??
-      'https://easypay.easypaisa.com.pk/easypay/Index.jsf';
-
-    if (!storeId || !hashKey || !returnUrl) {
-      throw new Error('EasyPaisa is not fully configured');
-    }
+    assertPkr(input.currency);
+    const { returnUrl } = this.requireConfig();
 
     const orderId = `EP${context.paymentId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)}`;
-    const amount = (input.amount / 100).toFixed(2);
-    const merchantHashedReq = this.computeHash(
-      `${storeId}${amount}${orderId}${returnUrl}`,
-      hashKey,
-    );
+    const origin = new URL(returnUrl).origin;
 
+    return {
+      provider: 'easypaisa',
+      checkoutUrl: `${origin}/billing/redirect/${context.paymentId}`,
+      paymentId: context.paymentId,
+      providerRef: orderId,
+    };
+  }
+
+  renderCheckoutForm(input: WalletFormInput): string {
+    assertPkr(input.currency);
+    const { storeId, hashKey, returnUrl, postUrl } = this.requireConfig();
+    if (!input.providerRef || input.providerRef.startsWith('pending_')) {
+      throw new Error('EasyPaisa order reference is not ready');
+    }
+
+    const amount = (input.amount / 100).toFixed(2);
     const fields: Record<string, string> = {
       storeId,
       amount,
       postBackURL: returnUrl,
-      orderRefNum: orderId,
-      merchantHashedReq,
+      orderRefNum: input.providerRef,
+      merchantHashedReq: this.computeHash(
+        `${storeId}${amount}${input.providerRef}${returnUrl}`,
+        hashKey,
+      ),
       paymentMethod: 'MA_PAYMENT_METHOD',
     };
+    return renderAutoPostForm(postUrl, fields);
+  }
 
-    const checkoutUrl = this.buildAutoPostUrl(postUrl, fields);
-
-    return {
-      provider: 'easypaisa',
-      checkoutUrl,
-      paymentId: context.paymentId,
-      providerRef: orderId,
-    };
+  private requireConfig(): {
+    storeId: string;
+    hashKey: string;
+    returnUrl: string;
+    postUrl: string;
+  } {
+    const storeId = this.config.get('EASYPAISA_STORE_ID', { infer: true });
+    const hashKey = this.config.get('EASYPAISA_HASH_KEY', { infer: true });
+    const returnUrl = this.config.get('EASYPAISA_RETURN_URL', { infer: true });
+    const postUrl = this.config.get('EASYPAISA_POST_URL', { infer: true });
+    if (!storeId || !hashKey || !returnUrl || !postUrl) {
+      throw new Error('EasyPaisa is not fully configured');
+    }
+    return { storeId, hashKey, returnUrl, postUrl };
   }
 
   async handleReturn(payload: Record<string, string>): Promise<WebhookResult> {
@@ -99,26 +115,36 @@ export class EasyPaisaProvider implements PaymentProvider {
     };
   }
 
+  /**
+   * Scaffold HMAC only. The official EasyPay guide is merchant-login gated, so
+   * this string is not an official sample vector and must not be treated as one.
+   */
   computeHash(payload: string, hashKey: string): string {
     return createHmac('sha256', hashKey).update(payload).digest('hex');
   }
+}
 
-  private buildAutoPostUrl(
-    postUrl: string,
-    fields: Record<string, string>,
-  ): string {
-    const inputs = Object.entries(fields)
-      .map(
-        ([name, value]) =>
-          `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}" />`,
-      )
-      .join('');
-    const html = `<!DOCTYPE html><html><body onload="document.forms[0].submit()">
+function assertPkr(currency: string): void {
+  const code = currency.trim().toUpperCase();
+  if (code !== 'PKR') {
+    throw new Error(`Currency ${code} is not allowed for easypaisa`);
+  }
+}
+
+function renderAutoPostForm(
+  postUrl: string,
+  fields: Record<string, string>,
+): string {
+  const inputs = Object.entries(fields)
+    .map(
+      ([name, value]) =>
+        `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}" />`,
+    )
+    .join('');
+  return `<!DOCTYPE html><html><body onload="document.forms[0].submit()">
 <form method="POST" action="${escapeHtml(postUrl)}">${inputs}
 <noscript><button type="submit">Continue to EasyPaisa</button></noscript>
 </form></body></html>`;
-    return `data:text/html;base64,${Buffer.from(html, 'utf8').toString('base64')}`;
-  }
 }
 
 function escapeHtml(value: string): string {

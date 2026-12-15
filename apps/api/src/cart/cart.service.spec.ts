@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BillingService } from '../billing/billing.service';
+import { FxRateService } from '../billing/fx-rate.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CartService } from './cart.service';
 
@@ -24,6 +26,10 @@ describe('CartService', () => {
     cart: {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
+      update: jest.fn(),
+    },
+    coupon: {
+      findUnique: jest.fn(),
     },
     cartItem: {
       findUnique: jest.fn(),
@@ -43,6 +49,7 @@ describe('CartService', () => {
     releasePendingForCart: jest.fn(),
     cancelCheckout: jest.fn(),
   };
+  const config = { get: jest.fn() };
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -50,11 +57,14 @@ describe('CartService', () => {
         CartService,
         { provide: PrismaService, useValue: prisma },
         { provide: BillingService, useValue: billing },
+        { provide: ConfigService, useValue: config },
+        FxRateService,
       ],
     }).compile();
 
     service = module.get(CartService);
     jest.clearAllMocks();
+    config.get.mockReset();
     prisma.$transaction.mockImplementation(
       async (fn: (tx: typeof prisma) => Promise<void>) => fn(prisma),
     );
@@ -72,7 +82,11 @@ describe('CartService', () => {
       currency: string;
     }>,
   ) {
-    prisma.cart.findUnique.mockResolvedValue({ id: 'cart1', items });
+    prisma.cart.findUnique.mockResolvedValue({
+      id: 'cart1',
+      couponCode: null,
+      items,
+    });
     prisma.product.findMany.mockResolvedValue(
       items.map((item) => ({
         key: item.productKey,
@@ -302,7 +316,7 @@ describe('CartService', () => {
     });
     expect(billing.createCheckout).toHaveBeenCalledWith(
       expect.objectContaining({
-        amount: 13700,
+        amount: 15070,
         currency: 'usd',
         description: 'Starter Plan x2, Pro Plan x1',
         reservation: {
@@ -314,7 +328,10 @@ describe('CartService', () => {
         },
       }),
     );
-    expect(prisma.cart.findUnique).not.toHaveBeenCalled();
+    expect(prisma.cart.findUnique).toHaveBeenCalledWith({
+      where: { id: 'cart1' },
+      select: { couponCode: true },
+    });
   });
 
   it('removes a line even when its quantity exceeds stock', async () => {
@@ -336,7 +353,7 @@ describe('CartService', () => {
       where: { id: 'item1', cartId: 'cart1' },
     });
     expect(cart.items.map((item) => item.id)).toEqual(['pro']);
-    expect(cart.totalAmount).toBe(15800);
+    expect(cart.totalAmount).toBe(17380);
   });
 
   it('does not start checkout when stock cannot be reserved', async () => {
@@ -351,6 +368,15 @@ describe('CartService', () => {
     ]);
     prisma.product.updateMany.mockResolvedValue({ count: 0 });
     prisma.product.findUnique.mockResolvedValue(starter);
+    mockReadableCart([
+      {
+        id: 'item1',
+        productKey: 'starter_plan',
+        quantity: 3,
+        unitAmount: 2900,
+        currency: 'usd',
+      },
+    ]);
 
     await expect(
       service.checkout({ provider: 'stripe' }, undefined, 'sess'),
@@ -386,12 +412,315 @@ describe('CartService', () => {
     expect(billing.releasePendingForCart).toHaveBeenCalledWith('cart1');
     expect(billing.createCheckout).toHaveBeenCalledWith(
       expect.objectContaining({
+        amount: 9570,
+        currency: 'usd',
         reservation: {
           cartId: 'cart1',
           lines: [{ productKey: 'starter_plan', quantity: 3 }],
         },
       }),
     );
+  });
+
+  it('charges the discounted total when a percent coupon is applied', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 2900,
+      currency: 'usd',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    prisma.cart.findUnique.mockResolvedValue({
+      id: 'cart1',
+      couponCode: 'SAVE10',
+      items: [line],
+    });
+    prisma.product.findMany.mockResolvedValue([
+      { key: 'starter_plan', name: 'Starter Plan' },
+    ]);
+    prisma.coupon.findUnique.mockResolvedValue({
+      code: 'SAVE10',
+      type: 'PERCENT',
+      amount: 10,
+      currency: null,
+      minSpend: 0,
+      active: true,
+      expiresAt: null,
+    });
+    billing.createCheckout.mockResolvedValue({
+      checkoutUrl: 'https://checkout.stripe.com/c/pay_test',
+    });
+
+    await service.checkout({ provider: 'stripe' }, undefined, 'sess');
+
+    expect(billing.createCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amount: 2871,
+        currency: 'usd',
+        reservation: {
+          cartId: 'cart1',
+          lines: [{ productKey: 'starter_plan', quantity: 1 }],
+        },
+      }),
+    );
+  });
+
+  it('charges the original USD total for Stripe', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 2900,
+      currency: 'usd',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+    billing.createCheckout.mockResolvedValue({
+      checkoutUrl: 'https://checkout.stripe.com/c/pay_test',
+    });
+
+    await service.checkout({ provider: 'stripe' }, undefined, 'sess');
+
+    expect(billing.createCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'stripe',
+        amount: 3190,
+        currency: 'usd',
+      }),
+    );
+    expect(config.get).not.toHaveBeenCalled();
+  });
+
+  it('converts a USD cart to PKR for JazzCash', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 2900,
+      currency: 'usd',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+    config.get.mockImplementation((key: string) =>
+      key === 'USD_TO_PKR_RATE' ? '280' : undefined,
+    );
+    billing.createCheckout.mockResolvedValue({
+      checkoutUrl: 'http://localhost:3001/billing/redirect/pay_1',
+    });
+
+    await service.checkout({ provider: 'jazzcash' }, undefined, 'sess');
+
+    expect(billing.createCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'jazzcash',
+        amount: 893200,
+        currency: 'pkr',
+      }),
+      {
+        fx: expect.objectContaining({ rate: 280, source: 'fallback' }),
+      },
+    );
+  });
+
+  it('charges a PKR cart on JazzCash without an FX rate', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 50000,
+      currency: 'pkr',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+    billing.createCheckout.mockResolvedValue({
+      checkoutUrl: 'http://localhost:3001/billing/redirect/pay_1',
+    });
+
+    await service.checkout({ provider: 'jazzcash' }, undefined, 'sess');
+
+    expect(billing.createCheckout).toHaveBeenCalledTimes(1);
+    expect(billing.createCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'jazzcash',
+        amount: 55000,
+        currency: 'pkr',
+      }),
+    );
+    expect(config.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects a USD JazzCash checkout when the FX rate is missing', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 2900,
+      currency: 'usd',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+
+    await expect(
+      service.checkout({ provider: 'jazzcash' }, undefined, 'sess'),
+    ).rejects.toThrow('USD_TO_PKR_RATE must be a positive number');
+    expect(billing.createCheckout).not.toHaveBeenCalled();
+    expect(prisma.product.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { stock: { increment: 1 } },
+      }),
+    );
+  });
+
+  it('rejects a PKR cart on Stripe before billing', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 50000,
+      currency: 'pkr',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+
+    await expect(
+      service.checkout({ provider: 'stripe' }, undefined, 'sess'),
+    ).rejects.toThrow('Currency pkr is not allowed for stripe');
+    expect(billing.createCheckout).not.toHaveBeenCalled();
+  });
+
+  it('applies a fixed USD coupon before converting to PKR', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 2900,
+      currency: 'usd',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    prisma.cart.findUnique.mockResolvedValue({
+      id: 'cart1',
+      couponCode: 'TAKE500',
+      items: [line],
+    });
+    prisma.product.findMany.mockResolvedValue([
+      { key: 'starter_plan', name: 'Starter Plan' },
+    ]);
+    prisma.coupon.findUnique.mockResolvedValue({
+      code: 'TAKE500',
+      type: 'FIXED',
+      amount: 500,
+      currency: 'usd',
+      minSpend: 2000,
+      active: true,
+      expiresAt: null,
+    });
+    config.get.mockImplementation((key: string) =>
+      key === 'USD_TO_PKR_RATE' ? '280' : undefined,
+    );
+    billing.createCheckout.mockResolvedValue({
+      checkoutUrl: 'http://localhost:3001/billing/redirect/pay_1',
+    });
+
+    await service.checkout({ provider: 'jazzcash' }, undefined, 'sess');
+
+    expect(billing.createCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'jazzcash',
+        amount: 739200,
+        currency: 'pkr',
+      }),
+      {
+        fx: expect.objectContaining({ rate: 280, source: 'fallback' }),
+      },
+    );
+  });
+
+  it('stores a valid coupon and clears it on remove', async () => {
+    prisma.cartItem.findMany.mockResolvedValue([
+      {
+        id: 'item1',
+        productKey: 'starter_plan',
+        quantity: 1,
+        unitAmount: 2900,
+        currency: 'usd',
+      },
+    ]);
+    prisma.coupon.findUnique.mockResolvedValue({
+      code: 'SAVE10',
+      type: 'PERCENT',
+      amount: 10,
+      currency: null,
+      minSpend: 0,
+      active: true,
+      expiresAt: null,
+    });
+    prisma.cart.update.mockResolvedValue({});
+    prisma.cart.findUnique.mockResolvedValue({
+      id: 'cart1',
+      couponCode: 'SAVE10',
+      items: [
+        {
+          id: 'item1',
+          productKey: 'starter_plan',
+          quantity: 1,
+          unitAmount: 2900,
+          currency: 'usd',
+        },
+      ],
+    });
+    prisma.product.findMany.mockResolvedValue([
+      { key: 'starter_plan', name: 'Starter Plan' },
+    ]);
+
+    const applied = await service.applyCoupon('save10', undefined, 'sess');
+
+    expect(prisma.cart.update).toHaveBeenCalledWith({
+      where: { id: 'cart1' },
+      data: { couponCode: 'SAVE10' },
+    });
+    expect(applied.discount).toBe(290);
+    expect(applied.totalAmount).toBe(2871);
+
+    prisma.cart.findUnique.mockResolvedValue({
+      id: 'cart1',
+      couponCode: null,
+      items: [
+        {
+          id: 'item1',
+          productKey: 'starter_plan',
+          quantity: 1,
+          unitAmount: 2900,
+          currency: 'usd',
+        },
+      ],
+    });
+    const cleared = await service.removeCoupon(undefined, 'sess');
+
+    expect(prisma.cart.update).toHaveBeenCalledWith({
+      where: { id: 'cart1' },
+      data: { couponCode: null },
+    });
+    expect(cleared.couponCode).toBeNull();
+    expect(cleared.discount).toBe(0);
+    expect(cleared.tax).toBe(290);
+  });
+
+  it('rejects an unknown coupon before saving it', async () => {
+    prisma.coupon.findUnique.mockResolvedValue(null);
+    prisma.cartItem.findMany.mockResolvedValue([]);
+
+    await expect(
+      service.applyCoupon('nope', undefined, 'sess'),
+    ).rejects.toThrow('Coupon is invalid');
+    expect(prisma.cart.update).not.toHaveBeenCalled();
   });
 
   it('releases the current cart when checkout is cancelled', async () => {

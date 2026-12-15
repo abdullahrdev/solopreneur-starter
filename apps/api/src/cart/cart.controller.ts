@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import type {
   AddCartItemPayload,
+  ApplyCouponPayload,
   CancelCartCheckoutPayload,
   CartCheckoutPayload,
   UpdateCartItemPayload,
@@ -60,6 +61,26 @@ export class CartController {
     @Headers('x-session-id') sessionId?: string,
   ) {
     return this.cart.removeItem(id, req.user?.sub, sessionId);
+  }
+
+  @Post('coupon')
+  applyCoupon(
+    @Body() body: ApplyCouponPayload,
+    @Req() req: OptionalAuthRequest,
+    @Headers('x-session-id') sessionId?: string,
+  ) {
+    if (!body?.code?.trim()) {
+      throw new BadRequestException('Coupon is invalid');
+    }
+    return this.cart.applyCoupon(body.code, req.user?.sub, sessionId);
+  }
+
+  @Delete('coupon')
+  removeCoupon(
+    @Req() req: OptionalAuthRequest,
+    @Headers('x-session-id') sessionId?: string,
+  ) {
+    return this.cart.removeCoupon(req.user?.sub, sessionId);
   }
 
   @Post('checkout/cancel')
