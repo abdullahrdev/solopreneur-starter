@@ -32,8 +32,10 @@ describe('CartService', () => {
       upsert: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
+      deleteMany: jest.fn(),
     },
     $transaction: jest.fn(),
+    $queryRaw: jest.fn(),
   };
   const billing = {
     createCheckout: jest.fn(),
@@ -56,6 +58,8 @@ describe('CartService', () => {
     prisma.$transaction.mockImplementation(
       async (fn: (tx: typeof prisma) => Promise<void>) => fn(prisma),
     );
+    prisma.$queryRaw.mockResolvedValue([]);
+    prisma.product.findMany.mockResolvedValue([]);
     prisma.cart.findFirst.mockResolvedValue({ id: 'cart1' });
   });
 
@@ -131,7 +135,7 @@ describe('CartService', () => {
     expect(cart.items[0]?.unitAmount).toBe(2900);
   });
 
-  it('rejects a quantity above stock and deletes a non-positive quantity', async () => {
+  it('rejects a quantity above stock', async () => {
     prisma.cartItem.findFirst.mockResolvedValue({
       id: 'item1',
       cartId: 'cart1',
@@ -144,12 +148,65 @@ describe('CartService', () => {
       service.updateItem('item1', 5, undefined, 'sess'),
     ).rejects.toThrow('Insufficient stock for Starter Plan');
     expect(prisma.cartItem.update).not.toHaveBeenCalled();
+    expect(prisma.cartItem.delete).not.toHaveBeenCalled();
+  });
 
-    mockReadableCart([]);
-    await service.updateItem('item1', 0, undefined, 'sess');
-    expect(prisma.cartItem.delete).toHaveBeenCalledWith({
-      where: { id: 'item1' },
-    });
+  it('rejects invalid quantities before any database call', async () => {
+    const invalid = ['abc', -3, 0, 1.5, null, Number.NaN] as const;
+
+    for (const quantity of invalid) {
+      await expect(
+        service.addItem(
+          { productKey: 'starter_plan', quantity: quantity as never },
+          undefined,
+          'sess',
+        ),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.addItem(
+          { productKey: 'starter_plan', quantity: quantity as never },
+          undefined,
+          'sess',
+        ),
+      ).rejects.toThrow('quantity must be a positive integer');
+      await expect(
+        service.updateItem('item1', quantity, undefined, 'sess'),
+      ).rejects.toThrow('quantity must be a positive integer');
+    }
+
+    await expect(
+      service.updateItem('item1', undefined, undefined, 'sess'),
+    ).rejects.toThrow('quantity is required');
+
+    expect(billing.releaseExpiredReservations).not.toHaveBeenCalled();
+    expect(prisma.product.findUnique).not.toHaveBeenCalled();
+    expect(prisma.cart.findFirst).not.toHaveBeenCalled();
+    expect(prisma.cartItem.findFirst).not.toHaveBeenCalled();
+    expect(prisma.cartItem.update).not.toHaveBeenCalled();
+    expect(prisma.cartItem.delete).not.toHaveBeenCalled();
+  });
+
+  it('defaults a missing add quantity to 1', async () => {
+    prisma.product.findUnique.mockResolvedValue(starter);
+    prisma.cartItem.findUnique.mockResolvedValue(null);
+    prisma.cartItem.upsert.mockResolvedValue({});
+    mockReadableCart([
+      {
+        id: 'item1',
+        productKey: 'starter_plan',
+        quantity: 1,
+        unitAmount: 2900,
+        currency: 'usd',
+      },
+    ]);
+
+    await service.addItem({ productKey: 'starter_plan' }, undefined, 'sess');
+
+    expect(prisma.cartItem.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ quantity: 1 }),
+      }),
+    );
   });
 
   it('accepts a valid quantity after rejecting one above stock', async () => {
@@ -184,54 +241,102 @@ describe('CartService', () => {
     expect(cart.items[0]?.quantity).toBe(9);
   });
 
-  it('reserves the cart quantity read during checkout', async () => {
-    prisma.cartItem.findMany
-      .mockResolvedValueOnce([
-        {
-          id: 'item1',
-          productKey: 'starter_plan',
-          quantity: 12,
-          unitAmount: 2900,
-          currency: 'usd',
-        },
-      ])
-      .mockResolvedValueOnce([
-        {
-          id: 'item1',
-          productKey: 'starter_plan',
-          quantity: 9,
-          unitAmount: 2900,
-          currency: 'usd',
-        },
-      ]);
-    prisma.product.updateMany.mockResolvedValue({ count: 1 });
-    mockReadableCart([
+  it('charges the locked cart snapshot when the cart changes concurrently', async () => {
+    const stale = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 9,
+      unitAmount: 100,
+      currency: 'usd',
+    };
+    const locked = [
       {
         id: 'item1',
         productKey: 'starter_plan',
-        quantity: 9,
+        quantity: 2,
         unitAmount: 2900,
         currency: 'usd',
       },
+      {
+        id: 'item2',
+        productKey: 'pro_plan',
+        quantity: 1,
+        unitAmount: 7900,
+        currency: 'usd',
+      },
+    ];
+    prisma.cartItem.findMany
+      .mockResolvedValueOnce([stale])
+      .mockResolvedValueOnce(locked);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    prisma.product.findMany.mockResolvedValue([
+      { key: 'starter_plan', name: 'Starter Plan' },
+      { key: 'pro_plan', name: 'Pro Plan' },
     ]);
+    prisma.cart.findUnique.mockResolvedValue({
+      id: 'cart1',
+      items: [
+        {
+          id: 'item2',
+          productKey: 'pro_plan',
+          quantity: 4,
+          unitAmount: 100,
+          currency: 'usd',
+        },
+      ],
+    });
     billing.createCheckout.mockResolvedValue({
       checkoutUrl: 'https://checkout.stripe.com/c/pay_test',
     });
 
     await service.checkout({ provider: 'stripe' }, undefined, 'sess');
 
-    expect(prisma.product.updateMany).toHaveBeenCalledWith({
-      where: { key: 'starter_plan', stock: { gte: 9 } },
-      data: { stock: { decrement: 9 } },
+    expect(prisma.$queryRaw).toHaveBeenCalled();
+    expect(prisma.product.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { key: 'starter_plan', stock: { gte: 2 } },
+      data: { stock: { decrement: 2 } },
+    });
+    expect(prisma.product.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { key: 'pro_plan', stock: { gte: 1 } },
+      data: { stock: { decrement: 1 } },
     });
     expect(billing.createCheckout).toHaveBeenCalledWith(
       expect.objectContaining({
+        amount: 13700,
+        currency: 'usd',
+        description: 'Starter Plan x2, Pro Plan x1',
         reservation: {
           cartId: 'cart1',
-          lines: [{ productKey: 'starter_plan', quantity: 9 }],
+          lines: [
+            { productKey: 'starter_plan', quantity: 2 },
+            { productKey: 'pro_plan', quantity: 1 },
+          ],
         },
       }),
     );
+    expect(prisma.cart.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('removes a line even when its quantity exceeds stock', async () => {
+    prisma.cartItem.deleteMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([
+      {
+        id: 'pro',
+        productKey: 'pro_plan',
+        quantity: 2,
+        unitAmount: 7900,
+        currency: 'usd',
+      },
+    ]);
+
+    const cart = await service.removeItem('item1', undefined, 'sess');
+
+    expect(prisma.product.findUnique).not.toHaveBeenCalled();
+    expect(prisma.cartItem.deleteMany).toHaveBeenCalledWith({
+      where: { id: 'item1', cartId: 'cart1' },
+    });
+    expect(cart.items.map((item) => item.id)).toEqual(['pro']);
+    expect(cart.totalAmount).toBe(15800);
   });
 
   it('does not start checkout when stock cannot be reserved', async () => {

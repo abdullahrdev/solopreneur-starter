@@ -222,6 +222,53 @@ describe('CartClient stock errors', () => {
     expect(names).toEqual(['Starter Plan', 'Pro Plan']);
   });
 
+  it('deletes a line whose quantity is above the available stock', async () => {
+    fetchMock.mockImplementation((input: RequestInfo, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/products')) {
+        return json([
+          {
+            key: 'starter_plan',
+            name: 'Starter Plan',
+            unitAmount: 2900,
+            currency: 'usd',
+            stock: 1,
+          },
+        ]);
+      }
+      if (url.endsWith('/cart/items/item1') && init?.method === 'DELETE') {
+        return json({
+          id: 'cart1',
+          items: [],
+          totalAmount: 0,
+          currency: 'usd',
+        });
+      }
+      if (url.endsWith('/cart')) return json(cart(12));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+    expect(await screen.findByText('12')).toBeInTheDocument();
+    expect(screen.getByText(/Total: 348.00 USD/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Cart is empty.')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Total:/)).not.toBeInTheDocument();
+    const remove = fetchMock.mock.calls.find((call) => {
+      const init = call[1] as RequestInit | undefined;
+      return (
+        String(call[0]).endsWith('/cart/items/item1') &&
+        init?.method === 'DELETE'
+      );
+    });
+    expect(remove).toBeTruthy();
+  });
+
   it('releases stock when the customer cancels checkout', async () => {
     window.history.pushState(
       null,

@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { CheckoutRequest, CheckoutResponse } from '@starter/shared';
 import type { Env } from '../../config/env.schema';
+import { holdDurationMs } from '../stock-reservation';
 import type {
   CheckoutContext,
   PaymentProvider,
@@ -41,7 +42,7 @@ export class JazzCashProvider implements PaymentProvider {
 
     const txnRef = `JC${context.paymentId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)}`;
     const txnDateTime = formatJazzCashDate(new Date());
-    const expiry = new Date(Date.now() + 60 * 60 * 1000);
+    const expiry = new Date(Date.now() + holdDurationMs('jazzcash'));
     const txnExpiry = formatJazzCashDate(expiry);
     const amountPaisa = String(input.amount);
     const billReference = context.paymentId;

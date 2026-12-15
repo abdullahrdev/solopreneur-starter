@@ -150,6 +150,10 @@ export function CartClient() {
   }
 
   async function updateQty(itemId: string, quantity: number) {
+    if (quantity < 1) {
+      await removeItem(itemId);
+      return;
+    }
     setUpdating(true);
     setError(null);
     try {
@@ -163,6 +167,23 @@ export function CartClient() {
       await refreshProducts();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Update failed');
+    } finally {
+      setUpdating(false);
+    }
+  }
+
+  async function removeItem(itemId: string) {
+    setUpdating(true);
+    setError(null);
+    try {
+      const res = await apiFetch(`/cart/items/${itemId}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message ?? 'Remove failed');
+      applyCart(data);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Remove failed');
     } finally {
       setUpdating(false);
     }
@@ -257,6 +278,14 @@ export function CartClient() {
                 onClick={() => updateQty(item.id, item.quantity + 1)}
               >
                 +
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={updating}
+                onClick={() => removeItem(item.id)}
+              >
+                Delete
               </Button>
             </div>
           </div>

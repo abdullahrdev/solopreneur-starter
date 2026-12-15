@@ -50,7 +50,7 @@ export class CartController {
     @Req() req: OptionalAuthRequest,
     @Headers('x-session-id') sessionId?: string,
   ) {
-    return this.cart.updateItem(id, body.quantity, req.user?.sub, sessionId);
+    return this.cart.updateItem(id, body?.quantity, req.user?.sub, sessionId);
   }
 
   @Delete('items/:id')
