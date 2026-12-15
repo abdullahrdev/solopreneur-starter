@@ -1,5 +1,13 @@
 export const CHECKOUT_HOLD_MS = 30 * 60 * 1000;
 
+/** JazzCash `pp_TxnExpiryDateTime` is about one hour after the transaction starts. */
+export const JAZZCASH_HOLD_MS = 60 * 60 * 1000;
+
+export function holdDurationMs(provider: string): number {
+  if (provider === 'jazzcash') return JAZZCASH_HOLD_MS;
+  return CHECKOUT_HOLD_MS;
+}
+
 export interface ReservedLine {
   productKey: string;
   quantity: number;

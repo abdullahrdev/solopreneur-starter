@@ -43,6 +43,8 @@ model RefreshToken {
   expiresAt  DateTime
   revokedAt  DateTime?
   replacedBy String?
+  userAgent  String?
+  lastUsedAt DateTime  @default(now())
   createdAt  DateTime  @default(now())
 
   @@index([userId])

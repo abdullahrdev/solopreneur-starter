@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { BillingRegistry } from './billing.registry';
-import { BillingService } from './billing.service';
+import { BillingService, shopperCartPath } from './billing.service';
 import { FxRateService } from './fx-rate.service';
 
 const reservation = {
@@ -21,11 +21,13 @@ describe('BillingService reservations', () => {
       create: jest.fn(),
     },
     product: { updateMany: jest.fn() },
+    cartItem: { deleteMany: jest.fn() },
     $transaction: jest.fn(),
   };
   const expireCheckout = jest.fn();
   const handleWebhook = jest.fn();
   const config = { get: jest.fn() };
+  const handleReturn = jest.fn();
   const registry = {
     has: jest.fn().mockReturnValue(true),
     get: jest.fn(),
@@ -41,7 +43,11 @@ describe('BillingService reservations', () => {
   };
 
   beforeEach(async () => {
-    registry.get.mockReturnValue({ handleWebhook, expireCheckout });
+    registry.get.mockReturnValue({
+      handleWebhook,
+      expireCheckout,
+      handleReturn,
+    });
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BillingService,
@@ -55,13 +61,18 @@ describe('BillingService reservations', () => {
     service = module.get(BillingService);
     jest.clearAllMocks();
     registry.has.mockReturnValue(true);
-    registry.get.mockReturnValue({ handleWebhook, expireCheckout });
+    registry.get.mockReturnValue({
+      handleWebhook,
+      expireCheckout,
+      handleReturn,
+    });
     prisma.$transaction.mockImplementation(
       async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma),
     );
     prisma.payment.findUnique.mockResolvedValue(pendingPayment);
     prisma.payment.updateMany.mockResolvedValue({ count: 1 });
     prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    prisma.cartItem.deleteMany.mockResolvedValue({ count: 1 });
     expireCheckout.mockResolvedValue('expired');
   });
 
@@ -81,6 +92,7 @@ describe('BillingService reservations', () => {
       where: { key: 'pro_plan' },
       data: { stock: { increment: 2 } },
     });
+    expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
   });
 
   it('does not restore stock when the same expiry is delivered again', async () => {
@@ -111,6 +123,41 @@ describe('BillingService reservations', () => {
         data: expect.objectContaining({ status: 'completed' }),
       }),
     );
+    expect(prisma.cartItem.deleteMany).toHaveBeenCalledWith({
+      where: { cartId: 'cart1' },
+    });
+  });
+
+  it('does not clear the cart when the same success is delivered again', async () => {
+    handleWebhook.mockResolvedValue({
+      providerRef: 'cs_test_1',
+      status: 'completed',
+    });
+    prisma.payment.updateMany.mockResolvedValue({ count: 0 });
+
+    await service.handleStripeWebhook(Buffer.from('{}'), {});
+
+    expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('restores reserved stock once when a payment fails', async () => {
+    handleWebhook.mockResolvedValue({
+      providerRef: 'cs_test_1',
+      status: 'failed',
+    });
+
+    await service.handleStripeWebhook(Buffer.from('{}'), {});
+
+    expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.payment.updateMany).toHaveBeenCalledWith({
+      where: { id: 'pay1', status: 'pending' },
+      data: { status: 'failed' },
+    });
+    expect(prisma.product.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.product.updateMany).toHaveBeenCalledWith({
+      where: { key: 'pro_plan' },
+      data: { stock: { increment: 2 } },
+    });
   });
 
   it('releases an expired pending hold on the next sweep', async () => {
@@ -706,5 +753,215 @@ describe('BillingService reservations', () => {
       'http://localhost:3000/cart?checkout=cancelled&paymentId=pay1',
     );
     expect(service.walletBrowserReturnUrl('pay1', 'pending')).toBeNull();
+  });
+  it('restores stock once when JazzCash reports a failed payment', async () => {
+    prisma.payment.findUnique.mockResolvedValue({
+      ...pendingPayment,
+      provider: 'jazzcash',
+      providerRef: 'JC123',
+      amount: 10000,
+      currency: 'PKR',
+    });
+    handleReturn.mockResolvedValue({
+      providerRef: 'JC123',
+      status: 'failed',
+      amount: 10000,
+      currency: 'PKR',
+    });
+    prisma.payment.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    await service.handleProviderReturn('jazzcash', { pp_ResponseCode: '199' });
+    await service.handleProviderReturn('jazzcash', { pp_ResponseCode: '199' });
+
+    expect(prisma.payment.updateMany).toHaveBeenCalledWith({
+      where: { id: 'pay1', status: 'pending' },
+      data: { status: 'failed' },
+    });
+    expect(prisma.product.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('restores stock once when EasyPaisa reports a failed payment', async () => {
+    prisma.payment.findUnique.mockResolvedValue({
+      ...pendingPayment,
+      provider: 'easypaisa',
+      providerRef: 'EP123',
+    });
+    handleReturn.mockResolvedValue({
+      providerRef: 'EP123',
+      status: 'failed',
+      metadata: { status: 'failed' },
+    });
+    prisma.payment.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    await service.handleProviderReturn('easypaisa', { status: 'failed' });
+    await service.handleProviderReturn('easypaisa', { status: 'failed' });
+
+    expect(prisma.product.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.payment.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'pay1', status: 'pending' },
+        data: expect.objectContaining({ status: 'failed' }),
+      }),
+    );
+  });
+
+  it('keeps a JazzCash reservation until its 60 minute window ends', async () => {
+    prisma.payment.findMany.mockResolvedValue([
+      {
+        ...pendingPayment,
+        provider: 'jazzcash',
+        providerRef: 'JC123',
+        createdAt: new Date('2026-12-14T10:00:00.000Z'),
+      },
+    ]);
+
+    await service.releaseExpiredReservations(
+      new Date('2026-12-14T10:31:00.000Z'),
+    );
+
+    expect(prisma.product.updateMany).not.toHaveBeenCalled();
+    expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('releases a JazzCash reservation after 60 minutes', async () => {
+    prisma.payment.findMany.mockResolvedValue([
+      {
+        ...pendingPayment,
+        provider: 'jazzcash',
+        providerRef: 'JC123',
+        createdAt: new Date('2026-12-14T10:00:00.000Z'),
+      },
+    ]);
+
+    await service.releaseExpiredReservations(
+      new Date('2026-12-14T11:01:00.000Z'),
+    );
+
+    expect(prisma.payment.findMany).toHaveBeenCalledWith({
+      where: {
+        status: 'pending',
+        createdAt: { lt: new Date('2026-12-14T10:31:00.000Z') },
+      },
+    });
+    expect(expireCheckout).not.toHaveBeenCalled();
+    expect(prisma.product.updateMany).toHaveBeenCalledWith({
+      where: { key: 'pro_plan' },
+      data: { stock: { increment: 2 } },
+    });
+  });
+
+  it('releases an EasyPaisa reservation after the 30 minute window', async () => {
+    prisma.payment.findMany.mockResolvedValue([
+      {
+        ...pendingPayment,
+        provider: 'easypaisa',
+        providerRef: 'EP123',
+        createdAt: new Date('2026-12-14T10:00:00.000Z'),
+      },
+    ]);
+
+    await service.releaseExpiredReservations(
+      new Date('2026-12-14T10:31:00.000Z'),
+    );
+
+    expect(prisma.product.updateMany).toHaveBeenCalledWith({
+      where: { key: 'pro_plan' },
+      data: { stock: { increment: 2 } },
+    });
+  });
+
+  it('does not mark a late success paid after the reservation was released', async () => {
+    prisma.payment.findUnique.mockResolvedValue({
+      ...pendingPayment,
+      provider: 'jazzcash',
+      providerRef: 'JC123',
+      status: 'cancelled',
+      amount: 10000,
+      currency: 'PKR',
+    });
+    handleReturn.mockResolvedValue({
+      providerRef: 'JC123',
+      status: 'completed',
+      amount: 10000,
+      currency: 'PKR',
+    });
+
+    await service.handleProviderReturn('jazzcash', { pp_ResponseCode: '000' });
+    await service.handleProviderReturn('jazzcash', { pp_ResponseCode: '000' });
+
+    expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+    expect(prisma.payment.update).not.toHaveBeenCalled();
+    expect(prisma.product.updateMany).not.toHaveBeenCalled();
+    expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['stripe', 'cs_test_1'],
+    ['jazzcash', 'JC123'],
+    ['easypaisa', 'EP123'],
+  ])(
+    'reads a completed %s payment without clearing the cart',
+    async (provider, providerRef) => {
+      prisma.payment.findUnique.mockResolvedValue({
+        ...pendingPayment,
+        provider,
+        providerRef,
+        status: 'completed',
+      });
+
+      await expect(service.getPayment('pay1')).resolves.toEqual({
+        id: 'pay1',
+        status: 'completed',
+        provider,
+      });
+      await expect(
+        service.findByProviderRef(
+          provider as 'stripe' | 'jazzcash' | 'easypaisa',
+          providerRef,
+        ),
+      ).resolves.toEqual({
+        id: 'pay1',
+        status: 'completed',
+        provider,
+      });
+      expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.payment.update).not.toHaveBeenCalled();
+      expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+      expect(shopperCartPath('completed', 'pay1')).toBe(
+        '/cart?checkout=success&paymentId=pay1',
+      );
+    },
+  );
+
+  it.each(['pending', 'failed', 'cancelled'])(
+    'does not send the shopper to the success cart when payment is %s',
+    (status) => {
+      expect(shopperCartPath(status, 'pay1')).toBe('/cart');
+    },
+  );
+
+  it('does not mark a late EasyPaisa success paid after the reservation was released', async () => {
+    prisma.payment.findUnique.mockResolvedValue({
+      ...pendingPayment,
+      provider: 'easypaisa',
+      providerRef: 'EP123',
+      status: 'failed',
+    });
+    handleReturn.mockResolvedValue({
+      providerRef: 'EP123',
+      status: 'completed',
+      metadata: { status: 'paid' },
+    });
+
+    await service.handleProviderReturn('easypaisa', { status: 'paid' });
+
+    expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+    expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.product.updateMany).not.toHaveBeenCalled();
   });
 });

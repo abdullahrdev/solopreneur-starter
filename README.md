@@ -111,13 +111,15 @@ API routes:
 - `POST /auth/otp/request` / `POST /auth/otp/verify` — OTP signup/signin/forgot-password (JWT)
 - `POST /auth/oauth/exchange` — Google/Apple → app JWT
 - `GET /auth/me` / `POST /auth/logout` — session helpers
+- `GET /auth/sessions` / `DELETE /auth/sessions/:id` — list and revoke the signed-in user’s sessions
 - `GET /admin/users` — admin-only user list
+- `POST /admin/users/:id/sessions/revoke` — admin kill switch for every session of one user
 - `GET|POST /cart` … / `POST /cart/checkout` — cart → billing
 - `POST /billing/checkout` — start checkout for an enabled provider
 - `POST /billing/webhooks/stripe` — Stripe webhooks (raw body)
 - `POST /billing/callbacks/jazzcash` / `easypaisa` — wallet return/IPN
 
-Web: `/signin`, `/signup`, `/forgot-password`, `/cart`, `/checkout`, `/admin`.
+Web: `/signin`, `/signup`, `/forgot-password`, `/settings` (password, 2FA, sessions), `/cart`, `/checkout`, `/admin`.
 
 shadcn (from `apps/web`):
 

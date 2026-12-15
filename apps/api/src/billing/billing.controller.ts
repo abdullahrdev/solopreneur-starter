@@ -5,6 +5,7 @@ import {
   Get,
   Header,
   Headers,
+  NotFoundException,
   Param,
   Post,
   Req,
@@ -89,6 +90,15 @@ export class BillingController {
       throw new BadRequestException('Raw body required for Stripe webhooks');
     }
     return this.billing.handleStripeWebhook(rawBody, headers);
+  }
+
+  @Get('billing/payments/:id')
+  async getPayment(@Param('id') id: string) {
+    const payment = await this.billing.getPayment(id);
+    if (!payment) {
+      throw new NotFoundException('Payment not found');
+    }
+    return payment;
   }
 
   @Post('billing/callbacks/jazzcash')

@@ -25,6 +25,10 @@ function ensureGuestSessionId() {
   return id;
 }
 
+function stockLabel(stock: number) {
+  return stock <= 0 ? 'Out of Stock' : `${stock} in stock`;
+}
+
 function keepItemOrder(previous: CartItemDto[], next: CartItemDto[]) {
   const byId = new Map(next.map((item) => [item.id, item]));
   const kept = previous.flatMap((item) => {
@@ -65,11 +69,16 @@ export function CartClient() {
   const [rateReady, setRateReady] = useState(false);
   const [checkoutSuccess, setCheckoutSuccess] = useState(false);
   const [checkoutCancelled, setCheckoutCancelled] = useState(false);
+  const [paymentConfirmed, setPaymentConfirmed] = useState(false);
   const catalog = useMemo(
     () =>
       [...products].sort(
         (a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key),
       ),
+    [products],
+  );
+  const stockByKey = useMemo(
+    () => new Map(products.map((product) => [product.key, product.stock])),
     [products],
   );
 
@@ -108,13 +117,38 @@ export function CartClient() {
   }, [apiFetch]);
 
   useEffect(() => {
-    refresh().catch((e) =>
-      setError(e instanceof Error ? e.message : 'Failed to load cart'),
-    );
-    refreshProducts().catch((e) =>
-      setError(e instanceof Error ? e.message : 'Failed to load products'),
-    );
-  }, [refresh, refreshProducts]);
+    let active = true;
+    (async () => {
+      const params = new URLSearchParams(window.location.search);
+      const checkout = params.get('checkout');
+      const paymentId = params.get('paymentId');
+      try {
+        if (checkout === 'success' && paymentId) {
+          const res = await apiFetch(
+            `/billing/payments/${encodeURIComponent(paymentId)}`,
+          );
+          const payment = await res.json();
+          if (active && res.ok && payment.status === 'completed') {
+            setPaymentConfirmed(true);
+          }
+        }
+        if (!active) return;
+        await refresh();
+        await refreshProducts();
+      } catch (e) {
+        if (active) {
+          setError(e instanceof Error ? e.message : 'Failed to load cart');
+        }
+      } finally {
+        if (active && checkout === 'success') {
+          window.history.replaceState(null, '', '/cart');
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [apiFetch, refresh, refreshProducts]);
 
   useEffect(() => {
     let active = true;
@@ -233,6 +267,10 @@ export function CartClient() {
   }
 
   async function updateQty(itemId: string, quantity: number) {
+    if (quantity < 1) {
+      await removeItem(itemId);
+      return;
+    }
     setLineUpdating(true);
     setError(null);
     try {
@@ -285,6 +323,23 @@ export function CartClient() {
     }
   }
 
+  async function removeItem(itemId: string) {
+    setUpdating(true);
+    setError(null);
+    try {
+      const res = await apiFetch(`/cart/items/${itemId}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message ?? 'Remove failed');
+      applyCart(data);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Remove failed');
+    } finally {
+      setUpdating(false);
+    }
+  }
+
   async function checkout() {
     setCheckingOut(true);
     setError(null);
@@ -320,6 +375,9 @@ export function CartClient() {
         <p className="text-sm text-muted-foreground">
           Catalog products with stock checks
         </p>
+        {paymentConfirmed && (
+          <p className="mt-3 text-sm font-medium">Payment confirmed</p>
+        )}
       </div>
 
       {checkoutSuccess && (
@@ -345,8 +403,8 @@ export function CartClient() {
                 disabled={updating || p.stock <= 0}
                 onClick={() => addProduct(p.key)}
               >
-                {p.name} ({formatMoney(p.unitAmount, p.currency)}) · {p.stock}{' '}
-                in stock
+                {p.name} ({formatMoney(p.unitAmount, p.currency)}) ·{' '}
+                {stockLabel(p.stock)}
               </Button>
             ))}
           </div>
@@ -369,6 +427,10 @@ export function CartClient() {
                   <p className="text-xs text-muted-foreground">
                     {formatMoney(item.unitAmount, item.currency)}
                   </p>
+                  {stockByKey.get(item.productKey) !== undefined &&
+                    (stockByKey.get(item.productKey) ?? 0) <= 0 && (
+                      <p className="text-xs text-destructive">Out of Stock</p>
+                    )}
                 </div>
                 <div className="flex items-center gap-2">
                   <Button
@@ -389,6 +451,14 @@ export function CartClient() {
                     onClick={() => updateQty(item.id, item.quantity + 1)}
                   >
                     +
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={updating}
+                    onClick={() => removeItem(item.id)}
+                  >
+                    Delete
                   </Button>
                 </div>
               </div>

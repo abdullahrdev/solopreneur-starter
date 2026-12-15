@@ -18,9 +18,13 @@ export async function POST(request: Request) {
     name?: string | null;
   };
 
+  const userAgent = request.headers.get('user-agent');
   const res = await fetch(`${getApiUrl()}/auth/oauth/exchange`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(userAgent ? { 'User-Agent': userAgent } : {}),
+    },
     body: JSON.stringify(body),
   });
   const data = await res.json();

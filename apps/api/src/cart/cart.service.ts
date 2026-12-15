@@ -16,9 +16,28 @@ import {
 import { BillingService } from '../billing/billing.service';
 import { FxRateService } from '../billing/fx-rate.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { quoteCart, type QuoteCoupon } from './cart-quote';
+import { quoteCart, type CartQuote, type QuoteCoupon } from './cart-quote';
 
 type StockLine = { productKey: string; quantity: number };
+
+/** Missing add quantity defaults to 1. Every other non-positive-integer is rejected. */
+export function parseCartQuantity(
+  quantity: unknown,
+  required: boolean,
+): number {
+  if (quantity === undefined) {
+    if (!required) return 1;
+    throw new BadRequestException('quantity is required');
+  }
+  if (
+    typeof quantity !== 'number' ||
+    !Number.isInteger(quantity) ||
+    quantity < 1
+  ) {
+    throw new BadRequestException('quantity must be a positive integer');
+  }
+  return quantity;
+}
 
 @Injectable()
 export class CartService {
@@ -38,6 +57,7 @@ export class CartService {
     userId?: string,
     sessionId?: string,
   ): Promise<CartDto> {
+    const quantity = parseCartQuantity(payload?.quantity, false);
     await this.billing.releaseExpiredReservations();
     const product = await this.prisma.product.findUnique({
       where: { key: payload.productKey },
@@ -45,7 +65,6 @@ export class CartService {
     if (!product) {
       throw new BadRequestException(`Unknown product: ${payload.productKey}`);
     }
-    const quantity = Math.max(1, Math.trunc(payload.quantity ?? 1));
     const cart = await this.findOrCreateCart(userId, sessionId);
     const existing = await this.prisma.cartItem.findUnique({
       where: {
@@ -86,10 +105,11 @@ export class CartService {
 
   async updateItem(
     itemId: string,
-    quantity: number,
+    quantity: unknown,
     userId?: string,
     sessionId?: string,
   ): Promise<CartDto> {
+    const nextQty = parseCartQuantity(quantity, true);
     await this.billing.releaseExpiredReservations();
     const cart = await this.findOrCreateCart(userId, sessionId);
     const item = await this.prisma.cartItem.findFirst({
@@ -99,24 +119,19 @@ export class CartService {
       throw new NotFoundException('Cart item not found');
     }
 
-    const nextQty = Math.trunc(quantity);
-    if (nextQty <= 0) {
-      await this.prisma.cartItem.delete({ where: { id: itemId } });
-    } else {
-      const product = await this.prisma.product.findUnique({
-        where: { key: item.productKey },
-      });
-      if (!product) {
-        throw new BadRequestException(`Unknown product: ${item.productKey}`);
-      }
-      if (nextQty > product.stock) {
-        throw new BadRequestException(`Insufficient stock for ${product.name}`);
-      }
-      await this.prisma.cartItem.update({
-        where: { id: itemId },
-        data: { quantity: nextQty },
-      });
+    const product = await this.prisma.product.findUnique({
+      where: { key: item.productKey },
+    });
+    if (!product) {
+      throw new BadRequestException(`Unknown product: ${item.productKey}`);
     }
+    if (nextQty > product.stock) {
+      throw new BadRequestException(`Insufficient stock for ${product.name}`);
+    }
+    await this.prisma.cartItem.update({
+      where: { id: itemId },
+      data: { quantity: nextQty },
+    });
 
     return this.toDto(cart.id);
   }
@@ -187,23 +202,45 @@ export class CartService {
   ) {
     await this.billing.releaseExpiredReservations();
     const cart = await this.findOrCreateCart(userId, sessionId);
-    const lines = await this.prisma.cartItem.findMany({
+    const preview = await this.prisma.cartItem.findMany({
       where: { cartId: cart.id },
+      select: { id: true },
     });
-    if (!lines.length) {
+    if (!preview.length) {
       throw new BadRequestException('Cart is empty');
     }
 
-    await this.toDto(cart.id);
+    const stored = await this.prisma.cart.findUnique({
+      where: { id: cart.id },
+      select: { couponCode: true },
+    });
+    const couponCode = stored?.couponCode ?? null;
+    const coupon = couponCode
+      ? await this.prisma.coupon.findUnique({ where: { code: couponCode } })
+      : null;
+    const quoteCoupon = coupon ? this.toQuoteCoupon(coupon) : null;
+
     await this.billing.releasePendingForCart(cart.id);
 
-    const reserved = await this.prisma.$transaction(async (tx) => {
+    const snapshot = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM "CartItem" WHERE "cartId" = ${cart.id} FOR UPDATE
+      `;
       const current = await tx.cartItem.findMany({
         where: { cartId: cart.id },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
       if (!current.length) {
         throw new BadRequestException('Cart is empty');
       }
+
+      const products = await tx.product.findMany({
+        where: { key: { in: current.map((item) => item.productKey) } },
+      });
+      const names = new Map(
+        products.map((product) => [product.key, product.name]),
+      );
+
       for (const item of current) {
         const result = await tx.product.updateMany({
           where: {
@@ -213,27 +250,33 @@ export class CartService {
           data: { stock: { decrement: item.quantity } },
         });
         if (result.count !== 1) {
-          const product = await tx.product.findUnique({
-            where: { key: item.productKey },
-          });
+          const known = names.get(item.productKey);
+          const product =
+            known === undefined
+              ? await tx.product.findUnique({
+                  where: { key: item.productKey },
+                })
+              : null;
+          const name = known ?? product?.name;
           throw new BadRequestException(
-            product
-              ? `Insufficient stock for ${product.name}`
+            name
+              ? `Insufficient stock for ${name}`
               : `Unknown product: ${item.productKey}`,
           );
         }
       }
-      return current;
+
+      const quote = this.quoteLines(current, couponCode, quoteCoupon);
+      return this.priceSnapshot(current, names, quote);
     });
 
     try {
-      const dto = await this.toDto(cart.id);
       const quote = {
-        subtotal: dto.subtotal,
-        discount: dto.discount,
-        tax: dto.tax,
-        totalAmount: dto.totalAmount,
-        currency: dto.currency,
+        subtotal: snapshot.subtotal,
+        discount: snapshot.discount,
+        tax: snapshot.tax,
+        totalAmount: snapshot.totalAmount,
+        currency: snapshot.currency,
       };
       const fx = currencyAllowed(payload.provider, quote.currency)
         ? null
@@ -247,13 +290,13 @@ export class CartService {
         provider: payload.provider,
         amount: payable.totalAmount,
         currency: payable.currency,
-        description: dto.items
-          .map((i) => `${i.name} x${i.quantity}`)
+        description: snapshot.items
+          .map((item) => `${item.name} x${item.quantity}`)
           .join(', '),
         userId,
         reservation: {
           cartId: cart.id,
-          lines: reserved.map((item) => ({
+          lines: snapshot.items.map((item) => ({
             productKey: item.productKey,
             quantity: item.quantity,
           })),
@@ -263,7 +306,7 @@ export class CartService {
         ? await this.billing.createCheckout(checkout, { fx })
         : await this.billing.createCheckout(checkout);
     } catch (error) {
-      await this.restoreStock(reserved);
+      await this.restoreStock(snapshot.items);
       throw error;
     }
   }
@@ -334,7 +377,37 @@ export class CartService {
       return a.id.localeCompare(b.id);
     });
 
-    const items: CartItemDto[] = orderedItems.map((item) => ({
+    const couponCode = cart.couponCode ?? null;
+    const coupon = couponCode
+      ? await this.prisma.coupon.findUnique({ where: { code: couponCode } })
+      : null;
+    const quote = this.quoteLines(
+      orderedItems,
+      couponCode,
+      coupon ? this.toQuoteCoupon(coupon) : null,
+    );
+    const priced = this.priceSnapshot(orderedItems, names, quote);
+
+    return {
+      id: cart.id,
+      couponCode,
+      ...priced,
+    };
+  }
+
+  /** Products, quantities, and quoted totals for one locked set of cart lines. */
+  private priceSnapshot(
+    lines: Array<{
+      id: string;
+      productKey: string;
+      quantity: number;
+      unitAmount: number;
+      currency: string;
+    }>,
+    names: Map<string, string>,
+    quote: CartQuote,
+  ): Omit<CartDto, 'id' | 'couponCode'> {
+    const items: CartItemDto[] = lines.map((item) => ({
       id: item.id,
       productKey: item.productKey,
       name: names.get(item.productKey) ?? item.productKey,
@@ -344,34 +417,13 @@ export class CartService {
       lineTotal: item.unitAmount * item.quantity,
     }));
 
-    const couponCode = cart.couponCode ?? null;
-    const coupon = couponCode
-      ? await this.prisma.coupon.findUnique({ where: { code: couponCode } })
-      : null;
-    const quote = this.quoteLines(
-      items,
-      couponCode,
-      coupon
-        ? {
-            type: coupon.type,
-            amount: coupon.amount,
-            currency: coupon.currency,
-            minSpend: coupon.minSpend,
-            active: coupon.active,
-            expiresAt: coupon.expiresAt,
-          }
-        : null,
-    );
-
     return {
-      id: cart.id,
       items,
       subtotal: quote.subtotal,
       discount: quote.discount,
       tax: quote.tax,
       totalAmount: quote.totalAmount,
       currency: quote.currency,
-      couponCode,
       couponError: quote.couponError,
     };
   }
@@ -388,6 +440,24 @@ export class CartService {
         error instanceof Error ? error.message : 'Currency is not allowed',
       );
     }
+  }
+
+  private toQuoteCoupon(coupon: {
+    type: QuoteCoupon['type'];
+    amount: number;
+    currency: string | null;
+    minSpend: number;
+    active: boolean;
+    expiresAt: Date | null;
+  }): QuoteCoupon {
+    return {
+      type: coupon.type,
+      amount: coupon.amount,
+      currency: coupon.currency,
+      minSpend: coupon.minSpend,
+      active: coupon.active,
+      expiresAt: coupon.expiresAt,
+    };
   }
 
   private quoteLines(

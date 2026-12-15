@@ -19,9 +19,17 @@ import { BillingRegistry } from './billing.registry';
 import { FxRateService, type UsdToPkrQuote } from './fx-rate.service';
 import {
   CHECKOUT_HOLD_MS,
+  holdDurationMs,
   readReservation,
   type ReservationMetadata,
 } from './stock-reservation';
+
+export function shopperCartPath(status?: string, paymentId?: string): string {
+  if (status === 'completed' && paymentId) {
+    return `/cart?checkout=success&paymentId=${encodeURIComponent(paymentId)}`;
+  }
+  return '/cart';
+}
 
 type CheckoutWithReservation = CheckoutRequest & {
   reservation?: ReservationMetadata;
@@ -81,6 +89,10 @@ export class BillingService {
     });
     for (const payment of stale) {
       if (!readReservation(payment.metadata)) continue;
+      const heldUntil =
+        new Date(payment.createdAt).getTime() +
+        holdDurationMs(payment.provider);
+      if (heldUntil > now.getTime()) continue;
       await this.settleReservation(payment, { restoreUnknown: true });
     }
   }
@@ -261,6 +273,29 @@ export class BillingService {
     return null;
   }
 
+  async getPayment(id: string) {
+    const payment = await this.prisma.payment.findUnique({ where: { id } });
+    if (!payment) return null;
+    return {
+      id: payment.id,
+      status: payment.status,
+      provider: payment.provider,
+    };
+  }
+
+  async findByProviderRef(provider: PaymentProviderId, providerRef: string) {
+    if (!providerRef) return null;
+    const payment = await this.prisma.payment.findUnique({
+      where: { provider_providerRef: { provider, providerRef } },
+    });
+    if (!payment) return null;
+    return {
+      id: payment.id,
+      status: payment.status,
+      provider: payment.provider,
+    };
+  }
+
   private async applyWebhookResult(
     provider: PaymentProviderId,
     providerRef: string,
@@ -403,19 +438,28 @@ export class BillingService {
     paymentId: string,
     metadata?: Record<string, unknown>,
   ) {
-    const payment = await this.prisma.payment.findUnique({
-      where: { id: paymentId },
-    });
-    if (!payment || payment.status !== 'pending') return;
+    await this.prisma.$transaction(async (tx) => {
+      const payment = await tx.payment.findUnique({
+        where: { id: paymentId },
+      });
+      if (!payment || payment.status !== 'pending') return;
 
-    await this.prisma.payment.updateMany({
-      where: { id: paymentId, status: 'pending' },
-      data: {
-        status: 'completed',
-        ...(metadata
-          ? { metadata: this.mergedMetadata(payment.metadata, metadata) }
-          : {}),
-      },
+      const claimed = await tx.payment.updateMany({
+        where: { id: paymentId, status: 'pending' },
+        data: {
+          status: 'completed',
+          ...(metadata
+            ? { metadata: this.mergedMetadata(payment.metadata, metadata) }
+            : {}),
+        },
+      });
+      if (claimed.count !== 1) return;
+
+      const reservation = readReservation(payment.metadata);
+      if (!reservation) return;
+      await tx.cartItem.deleteMany({
+        where: { cartId: reservation.cartId },
+      });
     });
   }
 
