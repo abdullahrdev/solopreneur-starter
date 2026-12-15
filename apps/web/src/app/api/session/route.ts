@@ -49,10 +49,13 @@ async function fetchMe(accessToken: string) {
   return res.json();
 }
 
-async function refreshPair(refreshToken: string) {
+async function refreshPair(refreshToken: string, userAgent: string | null) {
   const res = await fetch(`${getApiUrl()}/auth/refresh`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(userAgent ? { 'User-Agent': userAgent } : {}),
+    },
     body: JSON.stringify({ refreshToken }),
     cache: 'no-store',
   });
@@ -66,7 +69,7 @@ async function refreshPair(refreshToken: string) {
   }>;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   const jar = await cookies();
   const accessToken = jar.get(SESSION_COOKIE)?.value;
   const refreshToken = jar.get(REFRESH_COOKIE)?.value;
@@ -79,7 +82,10 @@ export async function GET() {
   }
 
   if (refreshToken) {
-    const pair = await refreshPair(refreshToken);
+    const pair = await refreshPair(
+      refreshToken,
+      request.headers.get('user-agent'),
+    );
     if (pair?.accessToken && pair.refreshToken) {
       const user = pair.user ?? (await fetchMe(pair.accessToken));
       if (user) {

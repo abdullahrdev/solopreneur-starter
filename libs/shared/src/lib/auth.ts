@@ -53,6 +53,18 @@ export interface RefreshTokenPayload {
   refreshToken: string;
 }
 
+export interface UserSession {
+  id: string;
+  createdAt: string;
+  lastUsedAt: string;
+  userAgent: string | null;
+  current: boolean;
+}
+
+export interface UserSessionListResponse {
+  sessions: UserSession[];
+}
+
 export interface PasswordLoginPayload {
   destination: string;
   password: string;
