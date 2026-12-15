@@ -310,7 +310,7 @@ describe('CartService', () => {
     });
     expect(billing.createCheckout).toHaveBeenCalledWith(
       expect.objectContaining({
-        amount: 13700,
+        amount: 15070,
         currency: 'usd',
         description: 'Starter Plan x2, Pro Plan x1',
         reservation: {
@@ -322,7 +322,10 @@ describe('CartService', () => {
         },
       }),
     );
-    expect(prisma.cart.findUnique).not.toHaveBeenCalled();
+    expect(prisma.cart.findUnique).toHaveBeenCalledWith({
+      where: { id: 'cart1' },
+      select: { couponCode: true },
+    });
   });
 
   it('removes a line even when its quantity exceeds stock', async () => {
@@ -344,7 +347,7 @@ describe('CartService', () => {
       where: { id: 'item1', cartId: 'cart1' },
     });
     expect(cart.items.map((item) => item.id)).toEqual(['pro']);
-    expect(cart.totalAmount).toBe(15800);
+    expect(cart.totalAmount).toBe(17380);
   });
 
   it('does not start checkout when stock cannot be reserved', async () => {

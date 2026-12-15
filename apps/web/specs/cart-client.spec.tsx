@@ -266,7 +266,7 @@ describe('CartClient stock errors', () => {
 
     render(<CartClient />);
     expect(await screen.findByText('12')).toBeInTheDocument();
-    expect(screen.getByText(/Total: 348.00 USD/)).toBeInTheDocument();
+    expect(screen.getByText(/Total: 382.80 USD/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 

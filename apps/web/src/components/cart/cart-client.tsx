@@ -241,6 +241,11 @@ export function CartClient() {
       applyCart(data);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not remove coupon');
+    } finally {
+      setUpdating(false);
+    }
+  }
+
   async function removeItem(itemId: string) {
     setUpdating(true);
     setError(null);

@@ -11,7 +11,7 @@ import {
 } from '@starter/shared';
 import { BillingService } from '../billing/billing.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { quoteCart, type QuoteCoupon } from './cart-quote';
+import { quoteCart, type CartQuote, type QuoteCoupon } from './cart-quote';
 
 type StockLine = { productKey: string; quantity: number };
 
@@ -204,7 +204,16 @@ export class CartService {
       throw new BadRequestException('Cart is empty');
     }
 
-    await this.toDto(cart.id);
+    const stored = await this.prisma.cart.findUnique({
+      where: { id: cart.id },
+      select: { couponCode: true },
+    });
+    const couponCode = stored?.couponCode ?? null;
+    const coupon = couponCode
+      ? await this.prisma.coupon.findUnique({ where: { code: couponCode } })
+      : null;
+    const quoteCoupon = coupon ? this.toQuoteCoupon(coupon) : null;
+
     await this.billing.releasePendingForCart(cart.id);
 
     const snapshot = await this.prisma.$transaction(async (tx) => {
@@ -251,7 +260,8 @@ export class CartService {
         }
       }
 
-      return this.priceSnapshot(current, names);
+      const quote = this.quoteLines(current, couponCode, quoteCoupon);
+      return this.priceSnapshot(current, names, quote);
     });
 
     try {
@@ -343,17 +353,25 @@ export class CartService {
       return a.id.localeCompare(b.id);
     });
 
-    const priced = this.priceSnapshot(orderedItems, names);
+    const couponCode = cart.couponCode ?? null;
+    const coupon = couponCode
+      ? await this.prisma.coupon.findUnique({ where: { code: couponCode } })
+      : null;
+    const quote = this.quoteLines(
+      orderedItems,
+      couponCode,
+      coupon ? this.toQuoteCoupon(coupon) : null,
+    );
+    const priced = this.priceSnapshot(orderedItems, names, quote);
 
     return {
       id: cart.id,
-      items: priced.items,
-      totalAmount: priced.totalAmount,
-      currency: priced.currency,
+      couponCode,
+      ...priced,
     };
   }
 
-  /** Products, quantities, prices, and total for one locked set of cart lines. */
+  /** Products, quantities, and quoted totals for one locked set of cart lines. */
   private priceSnapshot(
     lines: Array<{
       id: string;
@@ -363,7 +381,8 @@ export class CartService {
       currency: string;
     }>,
     names: Map<string, string>,
-  ): Pick<CartDto, 'items' | 'totalAmount' | 'currency'> {
+    quote: CartQuote,
+  ): Omit<CartDto, 'id' | 'couponCode'> {
     const items: CartItemDto[] = lines.map((item) => ({
       id: item.id,
       productKey: item.productKey,
@@ -374,39 +393,33 @@ export class CartService {
       lineTotal: item.unitAmount * item.quantity,
     }));
 
-    const couponCode = cart.couponCode ?? null;
-    const coupon = couponCode
-      ? await this.prisma.coupon.findUnique({ where: { code: couponCode } })
-      : null;
-    const quote = this.quoteLines(
-      items,
-      couponCode,
-      coupon
-        ? {
-            type: coupon.type,
-            amount: coupon.amount,
-            currency: coupon.currency,
-            minSpend: coupon.minSpend,
-            active: coupon.active,
-            expiresAt: coupon.expiresAt,
-          }
-        : null,
-    );
-
     return {
-      id: cart.id,
       items,
       subtotal: quote.subtotal,
       discount: quote.discount,
       tax: quote.tax,
       totalAmount: quote.totalAmount,
       currency: quote.currency,
-      couponCode,
       couponError: quote.couponError,
     };
-    const currency = items[0]?.currency ?? 'usd';
-    const totalAmount = items.reduce((sum, item) => sum + item.lineTotal, 0);
-    return { items, totalAmount, currency };
+  }
+
+  private toQuoteCoupon(coupon: {
+    type: QuoteCoupon['type'];
+    amount: number;
+    currency: string | null;
+    minSpend: number;
+    active: boolean;
+    expiresAt: Date | null;
+  }): QuoteCoupon {
+    return {
+      type: coupon.type,
+      amount: coupon.amount,
+      currency: coupon.currency,
+      minSpend: coupon.minSpend,
+      active: coupon.active,
+      expiresAt: coupon.expiresAt,
+    };
   }
 
   private quoteLines(
