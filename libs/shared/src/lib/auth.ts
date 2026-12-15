@@ -128,6 +128,8 @@ export interface FeaturesResponse {
   paymentProviders: PaymentProviderId[];
   otpChannels: OtpChannelId[];
   flags: FeatureFlags;
+  /** PKR rupees per 1 USD from the cached Frankfurter rate or the env fallback. */
+  usdToPkrRate: number | null;
 }
 
 export const OTP_CHANNEL_IDS: OtpChannelId[] = ['email', 'whatsapp'];

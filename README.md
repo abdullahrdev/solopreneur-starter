@@ -89,10 +89,10 @@ Generated client path: `apps/api/src/generated/prisma` (gitignored; run `pnpm pr
 
 Configurable via `PAYMENT_PROVIDERS` and `OTP_CHANNELS` (comma lists).
 
-| Feature  | Options                           | Notes                                                 |
-| -------- | --------------------------------- | ----------------------------------------------------- |
-| Payments | `stripe`, `jazzcash`, `easypaisa` | Stripe = international; JazzCash/EasyPaisa = Pakistan |
-| OTP      | `email`, `whatsapp`               | Email via Resend; WhatsApp via Twilio                 |
+| Feature  | Options                           | Notes                                                  |
+| -------- | --------------------------------- | ------------------------------------------------------ |
+| Payments | `stripe`, `jazzcash`, `easypaisa` | Stripe charges USD. JazzCash and EasyPaisa charge PKR. |
+| OTP      | `email`, `whatsapp`               | Email via Resend; WhatsApp via Twilio                  |
 
 ### Secrets (dev vs production)
 
@@ -129,7 +129,25 @@ pnpm dlx shadcn@latest add label table tabs badge separator -c apps/web
 
 Remaining product work is tracked in [`docs/backlog.md`](docs/backlog.md) (Jira import notes: [`docs/jira-import.md`](docs/jira-import.md)).
 
-Point Stripe webhooks at `https://<api>/billing/webhooks/stripe`. JazzCash/EasyPaisa return URLs default to the local callback routes from `pnpm configure`.
+### Currencies
+
+| Provider  | Charged currency |
+| --------- | ---------------- |
+| Stripe    | USD              |
+| JazzCash  | PKR              |
+| EasyPaisa | PKR              |
+
+The API loads a USD-to-PKR reference rate from Frankfurter and exposes it on `GET /features`. `USD_TO_PKR_RATE` is the fallback, in PKR per 1 USD, when that feed is missing or stale. Production requires the fallback when JazzCash or EasyPaisa is enabled. Stripe checkout does not use the rate. Details are in [`docs/SS-19-currency-conversion.md`](docs/SS-19-currency-conversion.md).
+
+The cart is quoted in the catalog currency first, including coupons and tax. `payableForProvider` converts that finished quote for the selected provider. Each of subtotal, discount, and tax is converted on its own, and the payable total is those converted parts. The shopper still sees each product line in the catalog currency.
+
+### Wallet callbacks
+
+JazzCash request and callback hashes follow the Payment Gateway Integration Guide for Merchants v4.2, section 14.2 (HMAC-SHA256). The sandbox form host shipped in `.env.example` is the guide’s sandbox URL.
+
+EasyPaisa hash and callback fields are not verified. The official merchant guide is behind a merchant login, so this repo does not document an EasyPaisa algorithm, field list, or status map. Set `EASYPAISA_POST_URL` to the sandbox host from that guide before enabling EasyPaisa. No EasyPaisa URL is assumed here.
+
+Real payments need a public HTTPS API. Point Stripe webhooks at `https://<api>/billing/webhooks/stripe`. Set `JAZZCASH_RETURN_URL` and `EASYPAISA_RETURN_URL` to `https://<api>/billing/callbacks/jazzcash` and `https://<api>/billing/callbacks/easypaisa`. Gateways cannot call `localhost`. `pnpm configure` fills those return URLs with the local API for development only. After a verified wallet return, the browser is sent to `FRONTEND_URL`: success on `/cart?checkout=success`, and failure or cancellation on `/cart?checkout=cancelled`.
 
 ## Project layout
 

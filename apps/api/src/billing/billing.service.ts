@@ -6,6 +6,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import {
+  currencyAllowed,
   marketForProvider,
   type CheckoutRequest,
   type CheckoutResponse,
@@ -15,6 +16,7 @@ import type { Env } from '../config/env.schema';
 import type { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { BillingRegistry } from './billing.registry';
+import { FxRateService, type UsdToPkrQuote } from './fx-rate.service';
 import {
   CHECKOUT_HOLD_MS,
   holdDurationMs,
@@ -39,10 +41,45 @@ export class BillingService {
     private readonly prisma: PrismaService,
     private readonly registry: BillingRegistry,
     private readonly config: ConfigService<Env, true>,
+    private readonly fxRate: FxRateService,
   ) {}
 
   listProviders(): PaymentProviderId[] {
     return this.registry.list();
+  }
+
+  async renderWalletRedirect(paymentId: string): Promise<string> {
+    const payment = await this.prisma.payment.findUnique({
+      where: { id: paymentId },
+    });
+    if (!payment) {
+      throw new NotFoundException('Payment not found');
+    }
+    if (payment.status !== 'pending') {
+      throw new BadRequestException('Payment is not pending');
+    }
+    if (payment.provider !== 'jazzcash' && payment.provider !== 'easypaisa') {
+      throw new BadRequestException(
+        'Wallet redirect is not available for this payment',
+      );
+    }
+    if (!payment.providerRef || payment.providerRef.startsWith('pending_')) {
+      throw new BadRequestException('Wallet checkout is not ready');
+    }
+
+    const provider = this.registry.get(payment.provider);
+    if (!provider.renderCheckoutForm) {
+      throw new BadRequestException(
+        'Wallet redirect is not available for this payment',
+      );
+    }
+    return provider.renderCheckoutForm({
+      paymentId: payment.id,
+      providerRef: payment.providerRef,
+      amount: payment.amount,
+      currency: payment.currency,
+      description: payment.description ?? undefined,
+    });
   }
 
   async releaseExpiredReservations(now = new Date()): Promise<void> {
@@ -92,6 +129,7 @@ export class BillingService {
 
   async createCheckout(
     input: CheckoutWithReservation,
+    options?: { fx?: UsdToPkrQuote | null },
   ): Promise<CheckoutResponse> {
     if (!this.registry.has(input.provider)) {
       throw new BadRequestException(
@@ -106,6 +144,17 @@ export class BillingService {
     if (!input.currency?.trim()) {
       throw new BadRequestException('currency is required');
     }
+    const currency = input.currency.trim().toUpperCase();
+    if (!currencyAllowed(input.provider, currency)) {
+      throw new BadRequestException(
+        `Currency ${currency} is not allowed for ${input.provider}`,
+      );
+    }
+    const wallet =
+      input.provider === 'jazzcash' || input.provider === 'easypaisa';
+    // A PKR charge is already in the wallet currency. The FX quote is present
+    // only when the cart converted USD to PKR before calling checkout.
+    const fx = wallet ? (options?.fx ?? null) : null;
 
     const data: Prisma.PaymentUncheckedCreateInput = {
       userId: input.userId,
@@ -114,17 +163,24 @@ export class BillingService {
       status: 'pending',
       market: marketForProvider(input.provider),
       amount: Math.trunc(input.amount),
-      currency: input.currency.toUpperCase(),
+      currency,
       description: input.description,
     };
+    const metadata: Record<string, unknown> = {};
     if (input.reservation) {
-      data.metadata = {
-        cartId: input.reservation.cartId,
-        lines: input.reservation.lines.map((line) => ({
-          productKey: line.productKey,
-          quantity: line.quantity,
-        })),
-      };
+      metadata.cartId = input.reservation.cartId;
+      metadata.lines = input.reservation.lines.map((line) => ({
+        productKey: line.productKey,
+        quantity: line.quantity,
+      }));
+    }
+    if (fx) {
+      metadata.usdToPkrRate = fx.rate;
+      metadata.usdToPkrRateSource = fx.source;
+      metadata.usdToPkrRateAsOf = fx.asOf;
+    }
+    if (Object.keys(metadata).length > 0) {
+      data.metadata = metadata as Prisma.InputJsonValue;
     }
 
     const payment = await this.prisma.payment.create({ data });
@@ -174,7 +230,7 @@ export class BillingService {
   async handleProviderReturn(
     providerId: PaymentProviderId,
     payload: Record<string, string>,
-  ) {
+  ): Promise<{ paymentId: string; status: string }> {
     const provider = this.registry.get(providerId);
     if (!provider.handleReturn) {
       throw new BadRequestException(
@@ -182,13 +238,39 @@ export class BillingService {
       );
     }
     const result = await provider.handleReturn(payload);
-    await this.applyWebhookResult(
+    const paymentId = await this.applyWebhookResult(
       providerId,
       result.providerRef,
       result.status,
       result.metadata,
+      providerId === 'jazzcash'
+        ? { amount: result.amount, currency: result.currency }
+        : undefined,
     );
-    return result;
+    if (!paymentId) {
+      throw new NotFoundException(
+        `Payment not found for ${providerId}/${result.providerRef}`,
+      );
+    }
+    return { paymentId, status: result.status };
+  }
+
+  walletBrowserReturnUrl(paymentId: string, status: string): string | null {
+    const frontend = this.config.get('FRONTEND_URL', { infer: true });
+    const base = new URL(frontend);
+    if (status === 'completed') {
+      const url = new URL('/cart', base);
+      url.searchParams.set('checkout', 'success');
+      url.searchParams.set('paymentId', paymentId);
+      return url.toString();
+    }
+    if (status === 'failed' || status === 'cancelled') {
+      const url = new URL('/cart', base);
+      url.searchParams.set('checkout', 'cancelled');
+      url.searchParams.set('paymentId', paymentId);
+      return url.toString();
+    }
+    return null;
   }
 
   async getPayment(id: string) {
@@ -219,7 +301,8 @@ export class BillingService {
     providerRef: string,
     status: string,
     metadata?: Record<string, unknown>,
-  ) {
+    settlement?: { amount?: number; currency?: string },
+  ): Promise<string | null> {
     if (!providerRef) {
       throw new BadRequestException('Missing provider reference');
     }
@@ -232,36 +315,51 @@ export class BillingService {
 
     if (!payment) {
       // Stripe may send events we don't track; ignore quietly for unknown pending types
-      if (status === 'pending') {
-        return;
+      if (provider === 'stripe' && status === 'pending') {
+        return null;
       }
       throw new NotFoundException(
         `Payment not found for ${provider}/${providerRef}`,
       );
     }
 
-    if (status === 'cancelled' || status === 'failed') {
-      await this.releaseIfPending(
-        payment.id,
-        status === 'failed' ? 'failed' : 'cancelled',
-      );
-      if (metadata) await this.mergeMetadata(payment.id, metadata);
-      return;
+    if (settlement) {
+      const currency = settlement.currency?.trim().toUpperCase();
+      if (
+        settlement.amount === undefined ||
+        !currency ||
+        settlement.amount !== payment.amount ||
+        currency !== (payment.currency ?? '').toUpperCase() ||
+        providerRef !== payment.providerRef
+      ) {
+        throw new BadRequestException(
+          'Payment callback does not match the stored payment',
+        );
+      }
+    }
+
+    if (status === 'failed' || status === 'cancelled') {
+      await this.releaseIfPending(payment.id, status, metadata);
+      return payment.id;
     }
 
     if (status === 'completed') {
-      if (payment.status !== 'pending') return;
       await this.markCompletedIfPending(payment.id, metadata);
-      return;
+      return payment.id;
     }
 
-    await this.prisma.payment.update({
-      where: { id: payment.id },
+    if (payment.status !== 'pending') return payment.id;
+
+    await this.prisma.payment.updateMany({
+      where: { id: payment.id, status: 'pending' },
       data: {
         status,
-        ...(metadata ? { metadata: metadata as Prisma.InputJsonValue } : {}),
+        ...(metadata
+          ? { metadata: this.mergedMetadata(payment.metadata, metadata) }
+          : {}),
       },
     });
+    return payment.id;
   }
 
   private async inspectHold(payment: {
@@ -300,17 +398,30 @@ export class BillingService {
 
   private async releaseIfPending(
     paymentId: string,
-    status: 'cancelled' | 'failed' = 'cancelled',
+    terminalStatus: 'failed' | 'cancelled' = 'cancelled',
+    metadata?: Record<string, unknown>,
   ): Promise<boolean> {
     return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.payment.findUnique({
+        where: { id: paymentId },
+      });
       const claimed = await tx.payment.updateMany({
         where: { id: paymentId, status: 'pending' },
-        data: { status },
+        data: {
+          status: terminalStatus,
+          ...(metadata
+            ? {
+                metadata: this.mergedMetadata(
+                  existing?.metadata ?? null,
+                  metadata,
+                ),
+              }
+            : {}),
+        },
       });
       if (claimed.count !== 1) return false;
 
-      const payment = await tx.payment.findUnique({ where: { id: paymentId } });
-      const reservation = readReservation(payment?.metadata);
+      const reservation = readReservation(existing?.metadata);
       if (!reservation) return true;
 
       for (const line of reservation.lines) {
@@ -349,20 +460,6 @@ export class BillingService {
       await tx.cartItem.deleteMany({
         where: { cartId: reservation.cartId },
       });
-    });
-  }
-
-  private async mergeMetadata(
-    paymentId: string,
-    metadata: Record<string, unknown>,
-  ) {
-    const payment = await this.prisma.payment.findUnique({
-      where: { id: paymentId },
-    });
-    if (!payment) return;
-    await this.prisma.payment.update({
-      where: { id: paymentId },
-      data: { metadata: this.mergedMetadata(payment.metadata, metadata) },
     });
   }
 

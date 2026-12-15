@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BillingService } from '../billing/billing.service';
+import { FxRateService } from '../billing/fx-rate.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CartService } from './cart.service';
 
@@ -47,6 +49,7 @@ describe('CartService', () => {
     releasePendingForCart: jest.fn(),
     cancelCheckout: jest.fn(),
   };
+  const config = { get: jest.fn() };
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -54,11 +57,14 @@ describe('CartService', () => {
         CartService,
         { provide: PrismaService, useValue: prisma },
         { provide: BillingService, useValue: billing },
+        { provide: ConfigService, useValue: config },
+        FxRateService,
       ],
     }).compile();
 
     service = module.get(CartService);
     jest.clearAllMocks();
+    config.get.mockReset();
     prisma.$transaction.mockImplementation(
       async (fn: (tx: typeof prisma) => Promise<void>) => fn(prisma),
     );
@@ -458,6 +464,182 @@ describe('CartService', () => {
           lines: [{ productKey: 'starter_plan', quantity: 1 }],
         },
       }),
+    );
+  });
+
+  it('charges the original USD total for Stripe', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 2900,
+      currency: 'usd',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+    billing.createCheckout.mockResolvedValue({
+      checkoutUrl: 'https://checkout.stripe.com/c/pay_test',
+    });
+
+    await service.checkout({ provider: 'stripe' }, undefined, 'sess');
+
+    expect(billing.createCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'stripe',
+        amount: 3190,
+        currency: 'usd',
+      }),
+    );
+    expect(config.get).not.toHaveBeenCalled();
+  });
+
+  it('converts a USD cart to PKR for JazzCash', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 2900,
+      currency: 'usd',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+    config.get.mockImplementation((key: string) =>
+      key === 'USD_TO_PKR_RATE' ? '280' : undefined,
+    );
+    billing.createCheckout.mockResolvedValue({
+      checkoutUrl: 'http://localhost:3001/billing/redirect/pay_1',
+    });
+
+    await service.checkout({ provider: 'jazzcash' }, undefined, 'sess');
+
+    expect(billing.createCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'jazzcash',
+        amount: 893200,
+        currency: 'pkr',
+      }),
+      {
+        fx: expect.objectContaining({ rate: 280, source: 'fallback' }),
+      },
+    );
+  });
+
+  it('charges a PKR cart on JazzCash without an FX rate', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 50000,
+      currency: 'pkr',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+    billing.createCheckout.mockResolvedValue({
+      checkoutUrl: 'http://localhost:3001/billing/redirect/pay_1',
+    });
+
+    await service.checkout({ provider: 'jazzcash' }, undefined, 'sess');
+
+    expect(billing.createCheckout).toHaveBeenCalledTimes(1);
+    expect(billing.createCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'jazzcash',
+        amount: 55000,
+        currency: 'pkr',
+      }),
+    );
+    expect(config.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects a USD JazzCash checkout when the FX rate is missing', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 2900,
+      currency: 'usd',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+
+    await expect(
+      service.checkout({ provider: 'jazzcash' }, undefined, 'sess'),
+    ).rejects.toThrow('USD_TO_PKR_RATE must be a positive number');
+    expect(billing.createCheckout).not.toHaveBeenCalled();
+    expect(prisma.product.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { stock: { increment: 1 } },
+      }),
+    );
+  });
+
+  it('rejects a PKR cart on Stripe before billing', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 50000,
+      currency: 'pkr',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+
+    await expect(
+      service.checkout({ provider: 'stripe' }, undefined, 'sess'),
+    ).rejects.toThrow('Currency pkr is not allowed for stripe');
+    expect(billing.createCheckout).not.toHaveBeenCalled();
+  });
+
+  it('applies a fixed USD coupon before converting to PKR', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 2900,
+      currency: 'usd',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    prisma.cart.findUnique.mockResolvedValue({
+      id: 'cart1',
+      couponCode: 'TAKE500',
+      items: [line],
+    });
+    prisma.product.findMany.mockResolvedValue([
+      { key: 'starter_plan', name: 'Starter Plan' },
+    ]);
+    prisma.coupon.findUnique.mockResolvedValue({
+      code: 'TAKE500',
+      type: 'FIXED',
+      amount: 500,
+      currency: 'usd',
+      minSpend: 2000,
+      active: true,
+      expiresAt: null,
+    });
+    config.get.mockImplementation((key: string) =>
+      key === 'USD_TO_PKR_RATE' ? '280' : undefined,
+    );
+    billing.createCheckout.mockResolvedValue({
+      checkoutUrl: 'http://localhost:3001/billing/redirect/pay_1',
+    });
+
+    await service.checkout({ provider: 'jazzcash' }, undefined, 'sess');
+
+    expect(billing.createCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'jazzcash',
+        amount: 739200,
+        currency: 'pkr',
+      }),
+      {
+        fx: expect.objectContaining({ rate: 280, source: 'fallback' }),
+      },
     );
   });
 
