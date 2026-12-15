@@ -22,6 +22,10 @@ function ensureGuestSessionId() {
   return id;
 }
 
+function stockLabel(stock: number) {
+  return stock <= 0 ? 'Out of Stock' : `${stock} in stock`;
+}
+
 function keepItemOrder(previous: CartItemDto[], next: CartItemDto[]) {
   const byId = new Map(next.map((item) => [item.id, item]));
   const kept = previous.flatMap((item) => {
@@ -55,6 +59,10 @@ export function CartClient() {
       [...products].sort(
         (a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key),
       ),
+    [products],
+  );
+  const stockByKey = useMemo(
+    () => new Map(products.map((product) => [product.key, product.stock])),
     [products],
   );
 
@@ -237,7 +245,8 @@ export function CartClient() {
               disabled={updating || p.stock <= 0}
               onClick={() => addProduct(p.key)}
             >
-              {p.name} (${(p.unitAmount / 100).toFixed(2)}) · {p.stock} in stock
+              {p.name} (${(p.unitAmount / 100).toFixed(2)}) ·{' '}
+              {stockLabel(p.stock)}
             </Button>
           ))}
         </div>
@@ -249,47 +258,54 @@ export function CartClient() {
       </section>
 
       <section className="space-y-3">
-        {(cart?.items ?? []).map((item) => (
-          <div
-            key={item.id}
-            className="flex items-center justify-between gap-4 border-b py-2"
-          >
-            <div>
-              <p className="font-medium">{item.name}</p>
-              <p className="text-xs text-muted-foreground">
-                {(item.unitAmount / 100).toFixed(2)}{' '}
-                {item.currency.toUpperCase()}
-              </p>
+        {(cart?.items ?? []).map((item) => {
+          const available = stockByKey.get(item.productKey);
+          const outOfStock = available !== undefined && available <= 0;
+          return (
+            <div
+              key={item.id}
+              className="flex items-center justify-between gap-4 border-b py-2"
+            >
+              <div>
+                <p className="font-medium">{item.name}</p>
+                <p className="text-xs text-muted-foreground">
+                  {(item.unitAmount / 100).toFixed(2)}{' '}
+                  {item.currency.toUpperCase()}
+                </p>
+                {outOfStock && (
+                  <p className="text-xs text-destructive">Out of Stock</p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={updating}
+                  onClick={() => updateQty(item.id, item.quantity - 1)}
+                >
+                  -
+                </Button>
+                <span className="w-6 text-center text-sm">{item.quantity}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={updating}
+                  onClick={() => updateQty(item.id, item.quantity + 1)}
+                >
+                  +
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={updating}
+                  onClick={() => removeItem(item.id)}
+                >
+                  Delete
+                </Button>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={updating}
-                onClick={() => updateQty(item.id, item.quantity - 1)}
-              >
-                -
-              </Button>
-              <span className="w-6 text-center text-sm">{item.quantity}</span>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={updating}
-                onClick={() => updateQty(item.id, item.quantity + 1)}
-              >
-                +
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={updating}
-                onClick={() => removeItem(item.id)}
-              >
-                Delete
-              </Button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
         {!cart?.items.length && (
           <p className="text-sm text-muted-foreground">Cart is empty.</p>
         )}

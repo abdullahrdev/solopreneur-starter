@@ -269,6 +269,37 @@ describe('CartClient stock errors', () => {
     expect(remove).toBeTruthy();
   });
 
+  it('shows Out of Stock on the catalog button and the cart line', async () => {
+    fetchMock.mockImplementation((input: RequestInfo) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/products')) {
+        return json([
+          {
+            key: 'starter_plan',
+            name: 'Starter Plan',
+            unitAmount: 2900,
+            currency: 'usd',
+            stock: 0,
+          },
+        ]);
+      }
+      if (url.endsWith('/cart')) return json(cart(1));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+
+    expect(
+      await screen.findByRole('button', {
+        name: 'Starter Plan ($29.00) · Out of Stock',
+      }),
+    ).toBeDisabled();
+    expect(screen.getByText('Out of Stock')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
+    expect(screen.queryByText(/0 in stock/)).not.toBeInTheDocument();
+  });
+
   it('releases stock when the customer cancels checkout', async () => {
     window.history.pushState(
       null,
