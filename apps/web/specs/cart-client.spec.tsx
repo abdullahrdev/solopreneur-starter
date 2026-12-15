@@ -10,7 +10,9 @@ function json(body: unknown, status = 200) {
   });
 }
 
-function cart(quantity: number) {
+function cart(quantity: number, discount = 0) {
+  const subtotal = 2900 * quantity;
+  const tax = Math.round(((subtotal - discount) * 10) / 100);
   return {
     id: 'cart1',
     items: [
@@ -24,8 +26,13 @@ function cart(quantity: number) {
         lineTotal: 2900 * quantity,
       },
     ],
-    totalAmount: 2900 * quantity,
+    subtotal,
+    discount,
+    tax,
+    totalAmount: subtotal - discount + tax,
     currency: 'usd',
+    couponCode: null as string | null,
+    couponError: null as string | null,
   };
 }
 
@@ -176,11 +183,18 @@ describe('CartClient stock errors', () => {
         line('pro', 'Pro Plan', 'pro_plan', 2, 7900),
       ];
       const ordered = reversed ? [...items].reverse() : items;
+      const subtotal = ordered.reduce((sum, item) => sum + item.lineTotal, 0);
+      const tax = Math.round((subtotal * 10) / 100);
       return {
         id: 'cart1',
         items: ordered,
-        totalAmount: ordered.reduce((sum, item) => sum + item.lineTotal, 0),
+        subtotal,
+        discount: 0,
+        tax,
+        totalAmount: subtotal + tax,
         currency: 'usd',
+        couponCode: null,
+        couponError: null,
       };
     };
 
@@ -252,7 +266,7 @@ describe('CartClient stock errors', () => {
 
     render(<CartClient />);
     expect(await screen.findByText('12')).toBeInTheDocument();
-    expect(screen.getByText(/Total: 348.00 USD/)).toBeInTheDocument();
+    expect(screen.getByText(/Total: 382.80 USD/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
@@ -405,5 +419,64 @@ describe('CartClient stock errors', () => {
       expect(init.method).toBe('POST');
       expect(JSON.parse(String(init.body))).toEqual({ paymentId: 'pay1' });
     });
+  });
+
+  it('applies a coupon and shows the price breakdown', async () => {
+    fetchMock.mockImplementation((input: RequestInfo, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/products')) {
+        return json([
+          {
+            key: 'starter_plan',
+            name: 'Starter Plan',
+            unitAmount: 2900,
+            currency: 'usd',
+            stock: 10,
+          },
+        ]);
+      }
+      if (url.endsWith('/cart/coupon') && init?.method === 'POST') {
+        return json({ ...cart(1, 290), couponCode: 'SAVE10' });
+      }
+      if (url.endsWith('/cart')) return json(cart(1));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+    expect(await screen.findByText('Subtotal: 29.00 USD')).toBeInTheDocument();
+    expect(screen.getByText('Tax: 2.90 USD')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Coupon code'), {
+      target: { value: 'save10' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    expect(await screen.findByText('Applied: SAVE10')).toBeInTheDocument();
+    expect(screen.getByText('Discount: 2.90 USD')).toBeInTheDocument();
+    expect(screen.getByText('Tax: 2.61 USD')).toBeInTheDocument();
+    expect(screen.getByText('Total: 28.71 USD')).toBeInTheDocument();
+  });
+
+  it('shows an error when the coupon code is invalid', async () => {
+    fetchMock.mockImplementation((input: RequestInfo, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/products')) return json([]);
+      if (url.endsWith('/cart/coupon') && init?.method === 'POST') {
+        return json({ message: 'Coupon is invalid' }, 400);
+      }
+      if (url.endsWith('/cart')) return json(cart(1));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+    expect(await screen.findByLabelText('Coupon code')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Coupon code'), {
+      target: { value: 'NOPE' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    expect(await screen.findByText('Coupon is invalid')).toBeInTheDocument();
   });
 });

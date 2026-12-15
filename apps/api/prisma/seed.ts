@@ -60,6 +60,51 @@ async function main() {
       create: product,
     });
   }
+
+  const coupons = [
+    {
+      code: 'SAVE10',
+      type: 'PERCENT' as const,
+      amount: 10,
+      currency: null,
+      minSpend: 0,
+      active: true,
+      expiresAt: null,
+    },
+    {
+      code: 'TAKE500',
+      type: 'FIXED' as const,
+      amount: 500,
+      currency: 'usd',
+      minSpend: 2000,
+      active: true,
+      expiresAt: null,
+    },
+    {
+      code: 'EXPIRED',
+      type: 'PERCENT' as const,
+      amount: 10,
+      currency: null,
+      minSpend: 0,
+      active: true,
+      expiresAt: new Date('2020-01-01T00:00:00.000Z'),
+    },
+  ];
+
+  for (const coupon of coupons) {
+    await prisma.coupon.upsert({
+      where: { code: coupon.code },
+      update: {
+        type: coupon.type,
+        amount: coupon.amount,
+        currency: coupon.currency,
+        minSpend: coupon.minSpend,
+        active: coupon.active,
+        expiresAt: coupon.expiresAt,
+      },
+      create: coupon,
+    });
+  }
 }
 
 main()

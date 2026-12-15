@@ -52,9 +52,13 @@ export async function middleware(request: NextRequest) {
   }
 
   try {
+    const userAgent = request.headers.get('user-agent');
     const res = await fetch(`${getApiUrl()}/auth/refresh`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(userAgent ? { 'User-Agent': userAgent } : {}),
+      },
       body: JSON.stringify({ refreshToken }),
       cache: 'no-store',
     });

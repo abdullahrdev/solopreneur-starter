@@ -11,6 +11,7 @@ import {
 } from '@starter/shared';
 import { BillingService } from '../billing/billing.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { quoteCart, type CartQuote, type QuoteCoupon } from './cart-quote';
 
 type StockLine = { productKey: string; quantity: number };
 
@@ -141,6 +142,53 @@ export class CartService {
     return this.toDto(cart.id);
   }
 
+  async applyCoupon(
+    code: string,
+    userId?: string,
+    sessionId?: string,
+  ): Promise<CartDto> {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) {
+      throw new BadRequestException('Coupon is invalid');
+    }
+
+    const cart = await this.findOrCreateCart(userId, sessionId);
+    const [coupon, items] = await Promise.all([
+      this.prisma.coupon.findUnique({ where: { code: normalized } }),
+      this.prisma.cartItem.findMany({ where: { cartId: cart.id } }),
+    ]);
+    if (!coupon) {
+      throw new BadRequestException('Coupon is invalid');
+    }
+
+    const quote = this.quoteLines(items, normalized, {
+      type: coupon.type,
+      amount: coupon.amount,
+      currency: coupon.currency,
+      minSpend: coupon.minSpend,
+      active: coupon.active,
+      expiresAt: coupon.expiresAt,
+    });
+    if (quote.couponError) {
+      throw new BadRequestException(quote.couponError);
+    }
+
+    await this.prisma.cart.update({
+      where: { id: cart.id },
+      data: { couponCode: normalized },
+    });
+    return this.toDto(cart.id);
+  }
+
+  async removeCoupon(userId?: string, sessionId?: string): Promise<CartDto> {
+    const cart = await this.findOrCreateCart(userId, sessionId);
+    await this.prisma.cart.update({
+      where: { id: cart.id },
+      data: { couponCode: null },
+    });
+    return this.toDto(cart.id);
+  }
+
   async checkout(
     payload: CartCheckoutPayload,
     userId?: string,
@@ -155,6 +203,16 @@ export class CartService {
     if (!preview.length) {
       throw new BadRequestException('Cart is empty');
     }
+
+    const stored = await this.prisma.cart.findUnique({
+      where: { id: cart.id },
+      select: { couponCode: true },
+    });
+    const couponCode = stored?.couponCode ?? null;
+    const coupon = couponCode
+      ? await this.prisma.coupon.findUnique({ where: { code: couponCode } })
+      : null;
+    const quoteCoupon = coupon ? this.toQuoteCoupon(coupon) : null;
 
     await this.billing.releasePendingForCart(cart.id);
 
@@ -202,7 +260,8 @@ export class CartService {
         }
       }
 
-      return this.priceSnapshot(current, names);
+      const quote = this.quoteLines(current, couponCode, quoteCoupon);
+      return this.priceSnapshot(current, names, quote);
     });
 
     try {
@@ -294,17 +353,25 @@ export class CartService {
       return a.id.localeCompare(b.id);
     });
 
-    const priced = this.priceSnapshot(orderedItems, names);
+    const couponCode = cart.couponCode ?? null;
+    const coupon = couponCode
+      ? await this.prisma.coupon.findUnique({ where: { code: couponCode } })
+      : null;
+    const quote = this.quoteLines(
+      orderedItems,
+      couponCode,
+      coupon ? this.toQuoteCoupon(coupon) : null,
+    );
+    const priced = this.priceSnapshot(orderedItems, names, quote);
 
     return {
       id: cart.id,
-      items: priced.items,
-      totalAmount: priced.totalAmount,
-      currency: priced.currency,
+      couponCode,
+      ...priced,
     };
   }
 
-  /** Products, quantities, prices, and total for one locked set of cart lines. */
+  /** Products, quantities, and quoted totals for one locked set of cart lines. */
   private priceSnapshot(
     lines: Array<{
       id: string;
@@ -314,7 +381,8 @@ export class CartService {
       currency: string;
     }>,
     names: Map<string, string>,
-  ): Pick<CartDto, 'items' | 'totalAmount' | 'currency'> {
+    quote: CartQuote,
+  ): Omit<CartDto, 'id' | 'couponCode'> {
     const items: CartItemDto[] = lines.map((item) => ({
       id: item.id,
       productKey: item.productKey,
@@ -324,8 +392,47 @@ export class CartService {
       currency: item.currency,
       lineTotal: item.unitAmount * item.quantity,
     }));
-    const currency = items[0]?.currency ?? 'usd';
-    const totalAmount = items.reduce((sum, item) => sum + item.lineTotal, 0);
-    return { items, totalAmount, currency };
+
+    return {
+      items,
+      subtotal: quote.subtotal,
+      discount: quote.discount,
+      tax: quote.tax,
+      totalAmount: quote.totalAmount,
+      currency: quote.currency,
+      couponError: quote.couponError,
+    };
+  }
+
+  private toQuoteCoupon(coupon: {
+    type: QuoteCoupon['type'];
+    amount: number;
+    currency: string | null;
+    minSpend: number;
+    active: boolean;
+    expiresAt: Date | null;
+  }): QuoteCoupon {
+    return {
+      type: coupon.type,
+      amount: coupon.amount,
+      currency: coupon.currency,
+      minSpend: coupon.minSpend,
+      active: coupon.active,
+      expiresAt: coupon.expiresAt,
+    };
+  }
+
+  private quoteLines(
+    lines: Array<{ unitAmount: number; quantity: number; currency: string }>,
+    couponCode: string | null,
+    coupon: QuoteCoupon | null,
+  ) {
+    try {
+      return quoteCart({ lines, couponCode, coupon });
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'Cart has mixed currencies',
+      );
+    }
   }
 }

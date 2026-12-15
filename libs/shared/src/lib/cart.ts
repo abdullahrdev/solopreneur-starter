@@ -21,13 +21,22 @@ export interface CartItemDto {
 export interface CartDto {
   id: string;
   items: CartItemDto[];
+  subtotal: number;
+  discount: number;
+  tax: number;
   totalAmount: number;
   currency: string;
+  couponCode: string | null;
+  couponError: string | null;
 }
 
 export interface AddCartItemPayload {
   productKey: string;
   quantity?: number;
+}
+
+export interface ApplyCouponPayload {
+  code: string;
 }
 
 export interface UpdateCartItemPayload {

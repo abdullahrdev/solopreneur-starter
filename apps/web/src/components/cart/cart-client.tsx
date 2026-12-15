@@ -9,6 +9,7 @@ import {
   type ProductDto,
 } from '@starter/shared';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { getApiUrl, getClientPaymentProviders } from '@/lib/features';
 import { GUEST_SESSION_COOKIE } from '@/lib/session';
 
@@ -36,6 +37,10 @@ function keepItemOrder(previous: CartItemDto[], next: CartItemDto[]) {
   return [...kept, ...next.filter((item) => !seen.has(item.id))];
 }
 
+function formatMoney(cents: number, currency: string) {
+  return `${(cents / 100).toFixed(2)} ${currency.toUpperCase()}`;
+}
+
 async function getAccessToken(): Promise<string | null> {
   const res = await fetch('/api/session', { cache: 'no-store' });
   if (!res.ok) return null;
@@ -51,6 +56,7 @@ export function CartClient() {
   const [provider, setProvider] = useState<PaymentProviderId>(
     providers[0] ?? 'stripe',
   );
+  const [couponCode, setCouponCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
@@ -206,6 +212,40 @@ export function CartClient() {
     }
   }
 
+  async function applyCoupon() {
+    setUpdating(true);
+    setError(null);
+    try {
+      const res = await apiFetch('/cart/coupon', {
+        method: 'POST',
+        body: JSON.stringify({ code: couponCode }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message ?? 'Coupon is invalid');
+      applyCart(data);
+      setCouponCode('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Coupon is invalid');
+    } finally {
+      setUpdating(false);
+    }
+  }
+
+  async function removeCoupon() {
+    setUpdating(true);
+    setError(null);
+    try {
+      const res = await apiFetch('/cart/coupon', { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message ?? 'Could not remove coupon');
+      applyCart(data);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not remove coupon');
+    } finally {
+      setUpdating(false);
+    }
+  }
+
   async function removeItem(itemId: string) {
     setUpdating(true);
     setError(null);
@@ -342,10 +382,49 @@ export function CartClient() {
 
       {!!cart?.items.length && (
         <section className="space-y-3">
-          <p className="text-sm font-medium">
-            Total: {(cart.totalAmount / 100).toFixed(2)}{' '}
-            {cart.currency.toUpperCase()}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              aria-label="Coupon code"
+              value={couponCode}
+              onChange={(event) => setCouponCode(event.target.value)}
+              placeholder="Coupon code"
+              className="max-w-xs"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              disabled={updating || !couponCode.trim()}
+              onClick={applyCoupon}
+            >
+              Apply
+            </Button>
+            {cart.couponCode && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={updating}
+                onClick={removeCoupon}
+              >
+                Remove
+              </Button>
+            )}
+          </div>
+          {cart.couponCode && (
+            <p className="text-sm text-muted-foreground">
+              Applied: {cart.couponCode}
+            </p>
+          )}
+          {cart.couponError && (
+            <p className="text-sm text-destructive">{cart.couponError}</p>
+          )}
+          <div className="space-y-1 text-sm">
+            <p>Subtotal: {formatMoney(cart.subtotal, cart.currency)}</p>
+            <p>Discount: {formatMoney(cart.discount, cart.currency)}</p>
+            <p>Tax: {formatMoney(cart.tax, cart.currency)}</p>
+            <p className="font-medium">
+              Total: {formatMoney(cart.totalAmount, cart.currency)}
+            </p>
+          </div>
           <select
             className="flex h-9 w-full max-w-xs rounded-md border border-input bg-transparent px-3 text-sm"
             value={provider}

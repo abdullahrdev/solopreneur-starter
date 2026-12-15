@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 jest.mock('./jwt.service', () => ({
@@ -13,6 +13,7 @@ describe('RefreshTokenService', () => {
   const prisma = {
     refreshToken: {
       findUnique: jest.fn(),
+      findMany: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
@@ -53,23 +54,27 @@ describe('RefreshTokenService', () => {
     it('returns access and refresh tokens and stores a hash', async () => {
       prisma.refreshToken.create.mockResolvedValue({ id: 'rt-1' });
 
-      const pair = await service.issueTokenPair(user);
+      const pair = await service.issueTokenPair(user, 'TestBrowser/1.0');
 
       expect(pair.accessToken).toBe('access-token');
       expect(pair.refreshToken).toEqual(expect.any(String));
       expect(pair.refreshToken.length).toBeGreaterThan(20);
+      const signArg = jwt.sign.mock.calls[0][0] as { sid: string };
       expect(prisma.refreshToken.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           userId: 'user-1',
           tokenHash: hashRefreshToken(pair.refreshToken),
-          familyId: expect.any(String),
+          familyId: signArg.sid,
           expiresAt: expect.any(Date),
+          userAgent: 'TestBrowser/1.0',
+          lastUsedAt: expect.any(Date),
         }),
       });
       expect(jwt.sign).toHaveBeenCalledWith(
         expect.objectContaining({
           sub: 'user-1',
           purpose: 'access',
+          sid: signArg.sid,
         }),
       );
     });
@@ -87,21 +92,30 @@ describe('RefreshTokenService', () => {
         expiresAt: new Date(Date.now() + 60_000),
         revokedAt: null,
         replacedBy: null,
+        userAgent: 'OldBrowser/1.0',
         user,
       });
       prisma.refreshToken.create.mockResolvedValue({ id: 'rt-new' });
       prisma.refreshToken.update.mockResolvedValue({});
 
-      const pair = await service.rotate(oldPlain);
+      const pair = await service.rotate(oldPlain, 'NewBrowser/2.0');
 
       expect(pair.accessToken).toBe('access-token');
       expect(pair.refreshToken).toEqual(expect.any(String));
       expect(pair.userId).toBe('user-1');
+      expect(jwt.sign).toHaveBeenCalledWith(
+        expect.objectContaining({
+          purpose: 'access',
+          sid: 'family-1',
+        }),
+      );
       expect(prisma.refreshToken.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           userId: 'user-1',
           familyId: 'family-1',
           tokenHash: hashRefreshToken(pair.refreshToken),
+          userAgent: 'NewBrowser/2.0',
+          lastUsedAt: expect.any(Date),
         }),
       });
       expect(prisma.refreshToken.update).toHaveBeenCalledWith({
@@ -182,6 +196,111 @@ describe('RefreshTokenService', () => {
       prisma.refreshToken.findUnique.mockResolvedValue(null);
       await expect(service.logout('missing')).resolves.toBeUndefined();
       expect(prisma.refreshToken.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listSessionsForUser', () => {
+    it('returns active tips and marks the current family', async () => {
+      const createdAt = new Date('2026-12-01T00:00:00.000Z');
+      const lastUsedAt = new Date('2026-12-02T00:00:00.000Z');
+      prisma.refreshToken.findMany.mockResolvedValue([
+        {
+          id: 'rt-current',
+          familyId: 'family-current',
+          createdAt,
+          lastUsedAt,
+          userAgent: 'Browser/1',
+        },
+        {
+          id: 'rt-other',
+          familyId: 'family-other',
+          createdAt,
+          lastUsedAt,
+          userAgent: null,
+        },
+      ]);
+
+      const sessions = await service.listSessionsForUser(
+        'user-1',
+        'family-current',
+      );
+
+      expect(prisma.refreshToken.findMany).toHaveBeenCalledWith({
+        where: {
+          userId: 'user-1',
+          revokedAt: null,
+          replacedBy: null,
+          expiresAt: { gt: expect.any(Date) },
+        },
+        orderBy: { lastUsedAt: 'desc' },
+      });
+      expect(sessions).toEqual([
+        {
+          id: 'rt-current',
+          createdAt: createdAt.toISOString(),
+          lastUsedAt: lastUsedAt.toISOString(),
+          userAgent: 'Browser/1',
+          current: true,
+        },
+        {
+          id: 'rt-other',
+          createdAt: createdAt.toISOString(),
+          lastUsedAt: lastUsedAt.toISOString(),
+          userAgent: null,
+          current: false,
+        },
+      ]);
+    });
+  });
+
+  describe('revokeSessionForUser', () => {
+    const activeRow = {
+      id: 'rt-1',
+      userId: 'user-1',
+      familyId: 'family-1',
+      revokedAt: null,
+      replacedBy: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+
+    it('revokes the family for an owned active session', async () => {
+      prisma.refreshToken.findUnique.mockResolvedValue(activeRow);
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.revokeSessionForUser(
+        'user-1',
+        'rt-1',
+        'family-1',
+      );
+
+      expect(result).toEqual({ revokedCurrent: true });
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { familyId: 'family-1', revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+    });
+
+    it('returns 404 for another user session', async () => {
+      prisma.refreshToken.findUnique.mockResolvedValue({
+        ...activeRow,
+        userId: 'user-2',
+      });
+
+      await expect(
+        service.revokeSessionForUser('user-1', 'rt-1'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 when the row is not an active tip', async () => {
+      prisma.refreshToken.findUnique.mockResolvedValue({
+        ...activeRow,
+        replacedBy: 'rt-next',
+      });
+
+      await expect(
+        service.revokeSessionForUser('user-1', 'rt-1'),
+      ).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 

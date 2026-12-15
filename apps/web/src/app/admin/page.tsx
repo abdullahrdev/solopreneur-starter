@@ -10,7 +10,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-
 type AdminUser = {
   id: string;
   email: string | null;
