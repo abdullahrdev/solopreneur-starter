@@ -22,6 +22,13 @@ import {
   type ReservationMetadata,
 } from './stock-reservation';
 
+export function shopperCartPath(status?: string, paymentId?: string): string {
+  if (status === 'completed' && paymentId) {
+    return `/cart?checkout=success&paymentId=${encodeURIComponent(paymentId)}`;
+  }
+  return '/cart';
+}
+
 type CheckoutWithReservation = CheckoutRequest & {
   reservation?: ReservationMetadata;
 };
@@ -182,6 +189,29 @@ export class BillingService {
       result.metadata,
     );
     return result;
+  }
+
+  async getPayment(id: string) {
+    const payment = await this.prisma.payment.findUnique({ where: { id } });
+    if (!payment) return null;
+    return {
+      id: payment.id,
+      status: payment.status,
+      provider: payment.provider,
+    };
+  }
+
+  async findByProviderRef(provider: PaymentProviderId, providerRef: string) {
+    if (!providerRef) return null;
+    const payment = await this.prisma.payment.findUnique({
+      where: { provider_providerRef: { provider, providerRef } },
+    });
+    if (!payment) return null;
+    return {
+      id: payment.id,
+      status: payment.status,
+      provider: payment.provider,
+    };
   }
 
   private async applyWebhookResult(

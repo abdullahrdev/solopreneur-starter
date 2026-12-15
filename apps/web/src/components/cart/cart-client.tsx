@@ -54,6 +54,7 @@ export function CartClient() {
   const [error, setError] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
+  const [paymentConfirmed, setPaymentConfirmed] = useState(false);
   const catalog = useMemo(
     () =>
       [...products].sort(
@@ -101,13 +102,38 @@ export function CartClient() {
   }, [apiFetch]);
 
   useEffect(() => {
-    refresh().catch((e) =>
-      setError(e instanceof Error ? e.message : 'Failed to load cart'),
-    );
-    refreshProducts().catch((e) =>
-      setError(e instanceof Error ? e.message : 'Failed to load products'),
-    );
-  }, [refresh, refreshProducts]);
+    let active = true;
+    (async () => {
+      const params = new URLSearchParams(window.location.search);
+      const checkout = params.get('checkout');
+      const paymentId = params.get('paymentId');
+      try {
+        if (checkout === 'success' && paymentId) {
+          const res = await apiFetch(
+            `/billing/payments/${encodeURIComponent(paymentId)}`,
+          );
+          const payment = await res.json();
+          if (active && res.ok && payment.status === 'completed') {
+            setPaymentConfirmed(true);
+          }
+        }
+        if (!active) return;
+        await refresh();
+        await refreshProducts();
+      } catch (e) {
+        if (active) {
+          setError(e instanceof Error ? e.message : 'Failed to load cart');
+        }
+      } finally {
+        if (active && checkout === 'success') {
+          window.history.replaceState(null, '', '/cart');
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [apiFetch, refresh, refreshProducts]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -232,6 +258,9 @@ export function CartClient() {
         <p className="text-sm text-muted-foreground">
           Catalog products with stock checks
         </p>
+        {paymentConfirmed && (
+          <p className="mt-3 text-sm font-medium">Payment confirmed</p>
+        )}
       </div>
 
       <section className="space-y-2">

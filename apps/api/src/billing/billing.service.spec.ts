@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { BillingRegistry } from './billing.registry';
-import { BillingService } from './billing.service';
+import { BillingService, shopperCartPath } from './billing.service';
 
 const reservation = {
   cartId: 'cart1',
@@ -412,6 +412,51 @@ describe('BillingService reservations', () => {
     expect(prisma.product.updateMany).not.toHaveBeenCalled();
     expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['stripe', 'cs_test_1'],
+    ['jazzcash', 'JC123'],
+    ['easypaisa', 'EP123'],
+  ])(
+    'reads a completed %s payment without clearing the cart',
+    async (provider, providerRef) => {
+      prisma.payment.findUnique.mockResolvedValue({
+        ...pendingPayment,
+        provider,
+        providerRef,
+        status: 'completed',
+      });
+
+      await expect(service.getPayment('pay1')).resolves.toEqual({
+        id: 'pay1',
+        status: 'completed',
+        provider,
+      });
+      await expect(
+        service.findByProviderRef(
+          provider as 'stripe' | 'jazzcash' | 'easypaisa',
+          providerRef,
+        ),
+      ).resolves.toEqual({
+        id: 'pay1',
+        status: 'completed',
+        provider,
+      });
+      expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.payment.update).not.toHaveBeenCalled();
+      expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+      expect(shopperCartPath('completed', 'pay1')).toBe(
+        '/cart?checkout=success&paymentId=pay1',
+      );
+    },
+  );
+
+  it.each(['pending', 'failed', 'cancelled'])(
+    'does not send the shopper to the success cart when payment is %s',
+    (status) => {
+      expect(shopperCartPath(status, 'pay1')).toBe('/cart');
+    },
+  );
 
   it('does not mark a late EasyPaisa success paid after the reservation was released', async () => {
     prisma.payment.findUnique.mockResolvedValue({
