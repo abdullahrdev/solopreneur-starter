@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
-  DEMO_PRODUCTS,
   type CartDto,
+  type CartItemDto,
   type PaymentProviderId,
+  type ProductDto,
 } from '@starter/shared';
 import { Button } from '@/components/ui/button';
 import { getApiUrl, getClientPaymentProviders } from '@/lib/features';
@@ -21,6 +22,20 @@ function ensureGuestSessionId() {
   return id;
 }
 
+function stockLabel(stock: number) {
+  return stock <= 0 ? 'Out of Stock' : `${stock} in stock`;
+}
+
+function keepItemOrder(previous: CartItemDto[], next: CartItemDto[]) {
+  const byId = new Map(next.map((item) => [item.id, item]));
+  const kept = previous.flatMap((item) => {
+    const updated = byId.get(item.id);
+    return updated ? [updated] : [];
+  });
+  const seen = new Set(kept.map((item) => item.id));
+  return [...kept, ...next.filter((item) => !seen.has(item.id))];
+}
+
 async function getAccessToken(): Promise<string | null> {
   const res = await fetch('/api/session', { cache: 'no-store' });
   if (!res.ok) return null;
@@ -32,11 +47,32 @@ export function CartClient() {
   const apiUrl = getApiUrl();
   const providers = useMemo(() => getClientPaymentProviders(), []);
   const [cart, setCart] = useState<CartDto | null>(null);
+  const [products, setProducts] = useState<ProductDto[]>([]);
   const [provider, setProvider] = useState<PaymentProviderId>(
     providers[0] ?? 'stripe',
   );
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [checkingOut, setCheckingOut] = useState(false);
+  const [paymentConfirmed, setPaymentConfirmed] = useState(false);
+  const catalog = useMemo(
+    () =>
+      [...products].sort(
+        (a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key),
+      ),
+    [products],
+  );
+  const stockByKey = useMemo(
+    () => new Map(products.map((product) => [product.key, product.stock])),
+    [products],
+  );
+
+  const applyCart = useCallback((data: CartDto) => {
+    setCart((current) => ({
+      ...data,
+      items: current ? keepItemOrder(current.items, data.items) : data.items,
+    }));
+  }, []);
 
   const apiFetch = useCallback(
     async (path: string, init?: RequestInit) => {
@@ -55,17 +91,81 @@ export function CartClient() {
     const res = await apiFetch('/cart');
     const data = await res.json();
     if (!res.ok) throw new Error(data.message ?? 'Failed to load cart');
-    setCart(data);
+    applyCart(data);
+  }, [apiFetch, applyCart]);
+
+  const refreshProducts = useCallback(async () => {
+    const res = await apiFetch('/products');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message ?? 'Failed to load products');
+    setProducts(data);
   }, [apiFetch]);
 
   useEffect(() => {
-    refresh().catch((e) =>
-      setError(e instanceof Error ? e.message : 'Failed to load cart'),
-    );
-  }, [refresh]);
+    let active = true;
+    (async () => {
+      const params = new URLSearchParams(window.location.search);
+      const checkout = params.get('checkout');
+      const paymentId = params.get('paymentId');
+      try {
+        if (checkout === 'success' && paymentId) {
+          const res = await apiFetch(
+            `/billing/payments/${encodeURIComponent(paymentId)}`,
+          );
+          const payment = await res.json();
+          if (active && res.ok && payment.status === 'completed') {
+            setPaymentConfirmed(true);
+          }
+        }
+        if (!active) return;
+        await refresh();
+        await refreshProducts();
+      } catch (e) {
+        if (active) {
+          setError(e instanceof Error ? e.message : 'Failed to load cart');
+        }
+      } finally {
+        if (active && checkout === 'success') {
+          window.history.replaceState(null, '', '/cart');
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [apiFetch, refresh, refreshProducts]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('checkout') !== 'cancelled') return;
+    const paymentId = params.get('paymentId');
+    if (!paymentId) return;
+    let active = true;
+    apiFetch('/cart/checkout/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ paymentId }),
+    })
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message ?? 'Could not release stock');
+        if (active) applyCart(data);
+        await refreshProducts();
+      })
+      .catch((e) => {
+        if (active) {
+          setError(e instanceof Error ? e.message : 'Could not release stock');
+        }
+      })
+      .finally(() => {
+        if (active) window.history.replaceState(null, '', '/cart');
+      });
+    return () => {
+      active = false;
+    };
+  }, [apiFetch, applyCart, refreshProducts]);
 
   async function addProduct(productKey: string) {
-    setLoading(true);
+    setUpdating(true);
     setError(null);
     try {
       const res = await apiFetch('/cart/items', {
@@ -74,16 +174,22 @@ export function CartClient() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message ?? 'Add failed');
-      setCart(data);
+      applyCart(data);
+      await refreshProducts();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Add failed');
     } finally {
-      setLoading(false);
+      setUpdating(false);
     }
   }
 
   async function updateQty(itemId: string, quantity: number) {
-    setLoading(true);
+    if (quantity < 1) {
+      await removeItem(itemId);
+      return;
+    }
+    setUpdating(true);
+    setError(null);
     try {
       const res = await apiFetch(`/cart/items/${itemId}`, {
         method: 'PATCH',
@@ -91,16 +197,34 @@ export function CartClient() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message ?? 'Update failed');
-      setCart(data);
+      applyCart(data);
+      await refreshProducts();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Update failed');
     } finally {
-      setLoading(false);
+      setUpdating(false);
+    }
+  }
+
+  async function removeItem(itemId: string) {
+    setUpdating(true);
+    setError(null);
+    try {
+      const res = await apiFetch(`/cart/items/${itemId}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message ?? 'Remove failed');
+      applyCart(data);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Remove failed');
+    } finally {
+      setUpdating(false);
     }
   }
 
   async function checkout() {
-    setLoading(true);
+    setCheckingOut(true);
     setError(null);
     try {
       const res = await apiFetch('/cart/checkout', {
@@ -121,8 +245,9 @@ export function CartClient() {
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Checkout failed');
+      await refreshProducts().catch(() => undefined);
     } finally {
-      setLoading(false);
+      setCheckingOut(false);
     }
   }
 
@@ -131,59 +256,85 @@ export function CartClient() {
       <div>
         <h1 className="text-2xl font-semibold">Cart</h1>
         <p className="text-sm text-muted-foreground">
-          Demo products → existing billing checkout
+          Catalog products with stock checks
         </p>
+        {paymentConfirmed && (
+          <p className="mt-3 text-sm font-medium">Payment confirmed</p>
+        )}
       </div>
 
       <section className="space-y-2">
         <h2 className="text-sm font-medium">Add product</h2>
         <div className="flex flex-wrap gap-2">
-          {DEMO_PRODUCTS.map((p) => (
+          {catalog.map((p) => (
             <Button
               key={p.key}
               variant="outline"
               size="sm"
-              disabled={loading}
+              disabled={updating || p.stock <= 0}
               onClick={() => addProduct(p.key)}
             >
-              {p.name} (${(p.unitAmount / 100).toFixed(2)})
+              {p.name} (${(p.unitAmount / 100).toFixed(2)}) ·{' '}
+              {stockLabel(p.stock)}
             </Button>
           ))}
         </div>
+        {!products.length && (
+          <p className="text-sm text-muted-foreground">
+            No products in the catalog.
+          </p>
+        )}
       </section>
 
       <section className="space-y-3">
-        {(cart?.items ?? []).map((item) => (
-          <div
-            key={item.id}
-            className="flex items-center justify-between gap-4 border-b py-2"
-          >
-            <div>
-              <p className="font-medium">{item.name}</p>
-              <p className="text-xs text-muted-foreground">
-                {(item.unitAmount / 100).toFixed(2)}{' '}
-                {item.currency.toUpperCase()}
-              </p>
+        {(cart?.items ?? []).map((item) => {
+          const available = stockByKey.get(item.productKey);
+          const outOfStock = available !== undefined && available <= 0;
+          return (
+            <div
+              key={item.id}
+              className="flex items-center justify-between gap-4 border-b py-2"
+            >
+              <div>
+                <p className="font-medium">{item.name}</p>
+                <p className="text-xs text-muted-foreground">
+                  {(item.unitAmount / 100).toFixed(2)}{' '}
+                  {item.currency.toUpperCase()}
+                </p>
+                {outOfStock && (
+                  <p className="text-xs text-destructive">Out of Stock</p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={updating}
+                  onClick={() => updateQty(item.id, item.quantity - 1)}
+                >
+                  -
+                </Button>
+                <span className="w-6 text-center text-sm">{item.quantity}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={updating}
+                  onClick={() => updateQty(item.id, item.quantity + 1)}
+                >
+                  +
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={updating}
+                  onClick={() => removeItem(item.id)}
+                >
+                  Delete
+                </Button>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => updateQty(item.id, item.quantity - 1)}
-              >
-                -
-              </Button>
-              <span className="w-6 text-center text-sm">{item.quantity}</span>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => updateQty(item.id, item.quantity + 1)}
-              >
-                +
-              </Button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
         {!cart?.items.length && (
           <p className="text-sm text-muted-foreground">Cart is empty.</p>
         )}
@@ -207,7 +358,10 @@ export function CartClient() {
             ))}
           </select>
           <div className="flex gap-2">
-            <Button onClick={checkout} disabled={loading || !providers.length}>
+            <Button
+              onClick={checkout}
+              disabled={checkingOut || !providers.length}
+            >
               Checkout
             </Button>
             <Button asChild variant="outline">

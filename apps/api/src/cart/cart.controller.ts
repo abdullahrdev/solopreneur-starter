@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -12,6 +13,7 @@ import {
 } from '@nestjs/common';
 import type {
   AddCartItemPayload,
+  CancelCartCheckoutPayload,
   CartCheckoutPayload,
   UpdateCartItemPayload,
 } from '@starter/shared';
@@ -48,7 +50,7 @@ export class CartController {
     @Req() req: OptionalAuthRequest,
     @Headers('x-session-id') sessionId?: string,
   ) {
-    return this.cart.updateItem(id, body.quantity, req.user?.sub, sessionId);
+    return this.cart.updateItem(id, body?.quantity, req.user?.sub, sessionId);
   }
 
   @Delete('items/:id')
@@ -58,6 +60,18 @@ export class CartController {
     @Headers('x-session-id') sessionId?: string,
   ) {
     return this.cart.removeItem(id, req.user?.sub, sessionId);
+  }
+
+  @Post('checkout/cancel')
+  cancelCheckout(
+    @Body() body: CancelCartCheckoutPayload,
+    @Req() req: OptionalAuthRequest,
+    @Headers('x-session-id') sessionId?: string,
+  ) {
+    if (!body?.paymentId?.trim()) {
+      throw new BadRequestException('paymentId is required');
+    }
+    return this.cart.cancelCheckout(body.paymentId, req.user?.sub, sessionId);
   }
 
   @Post('checkout')

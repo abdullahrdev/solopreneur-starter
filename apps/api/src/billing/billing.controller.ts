@@ -4,20 +4,23 @@ import {
   Controller,
   Get,
   Headers,
+  NotFoundException,
+  Param,
   Post,
   Req,
+  Res,
 } from '@nestjs/common';
 import type { CheckoutRequest, FeaturesResponse } from '@starter/shared';
 import { PAYMENT_PROVIDER_IDS } from '@starter/shared';
 import { ConfigService } from '@nestjs/config';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { Env } from '../config/env.schema';
 import {
   enabledOtpChannels,
   enabledPayments,
   resolveFeatureFlags,
 } from '../config/features';
-import { BillingService } from './billing.service';
+import { BillingService, shopperCartPath } from './billing.service';
 
 @Controller()
 export class BillingController {
@@ -78,13 +81,56 @@ export class BillingController {
     return this.billing.handleStripeWebhook(rawBody, headers);
   }
 
+  @Get('billing/payments/:id')
+  async getPayment(@Param('id') id: string) {
+    const payment = await this.billing.getPayment(id);
+    if (!payment) {
+      throw new NotFoundException('Payment not found');
+    }
+    return payment;
+  }
+
   @Post('billing/callbacks/jazzcash')
-  jazzcashCallback(@Body() body: Record<string, string>) {
-    return this.billing.handleProviderReturn('jazzcash', body ?? {});
+  jazzcashCallback(@Body() body: Record<string, string>, @Res() res: Response) {
+    return this.finishProviderReturn(res, 'jazzcash', body ?? {});
   }
 
   @Post('billing/callbacks/easypaisa')
-  easypaisaCallback(@Body() body: Record<string, string>) {
-    return this.billing.handleProviderReturn('easypaisa', body ?? {});
+  easypaisaCallback(
+    @Body() body: Record<string, string>,
+    @Res() res: Response,
+  ) {
+    return this.finishProviderReturn(res, 'easypaisa', body ?? {});
+  }
+
+  private async finishProviderReturn(
+    res: Response,
+    provider: 'jazzcash' | 'easypaisa',
+    body: Record<string, string>,
+  ) {
+    let payment: { id: string; status: string } | null = null;
+    try {
+      const result = await this.billing.handleProviderReturn(provider, body);
+      payment = await this.billing.findByProviderRef(
+        provider,
+        result.providerRef,
+      );
+    } catch {
+      payment = null;
+    }
+    this.redirectShopper(res, payment);
+  }
+
+  private redirectShopper(
+    res: Response,
+    payment: { id: string; status: string } | null,
+  ) {
+    const frontend = this.config
+      .get('FRONTEND_URL', { infer: true })
+      .replace(/\/$/, '');
+    res.redirect(
+      303,
+      `${frontend}${shopperCartPath(payment?.status, payment?.id)}`,
+    );
   }
 }
