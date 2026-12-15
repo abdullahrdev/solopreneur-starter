@@ -2,13 +2,16 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
+  Param,
   Patch,
   Post,
   Req,
   UseGuards,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import type {
   OAuthExchangePayload,
   OtpRequestPayload,
@@ -32,6 +35,11 @@ import {
   type AuthenticatedRequest,
 } from './guards/jwt-auth.guard';
 
+function userAgentFrom(req: Request): string | undefined {
+  const header = req.headers['user-agent'];
+  return Array.isArray(header) ? header[0] : header;
+}
+
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
@@ -54,7 +62,7 @@ export class AuthController {
   }
 
   @Post('otp/verify')
-  verifyOtp(@Body() body: OtpVerifyPayload) {
+  verifyOtp(@Req() req: Request, @Body() body: OtpVerifyPayload) {
     if (!body?.challengeId || !body?.code) {
       throw new BadRequestException('challengeId and code are required');
     }
@@ -63,23 +71,28 @@ export class AuthController {
       body.code,
       body.mfaToken,
       body.password,
+      userAgentFrom(req),
     );
   }
 
   @Post('oauth/exchange')
-  exchangeOAuth(@Body() body: OAuthExchangePayload) {
+  exchangeOAuth(@Req() req: Request, @Body() body: OAuthExchangePayload) {
     if (!body?.provider || !OAUTH_PROVIDER_IDS.includes(body.provider)) {
       throw new BadRequestException('Invalid OAuth provider');
     }
-    return this.auth.exchangeOAuth(body);
+    return this.auth.exchangeOAuth(body, userAgentFrom(req));
   }
 
   @Post('password/login')
-  loginWithPassword(@Body() body: PasswordLoginPayload) {
+  loginWithPassword(@Req() req: Request, @Body() body: PasswordLoginPayload) {
     if (!body?.destination || !body?.password) {
       throw new BadRequestException('destination and password are required');
     }
-    return this.auth.loginWithPassword(body.destination, body.password);
+    return this.auth.loginWithPassword(
+      body.destination,
+      body.password,
+      userAgentFrom(req),
+    );
   }
 
   @Post('password/set')
@@ -126,11 +139,15 @@ export class AuthController {
   }
 
   @Post('password/reset')
-  resetPassword(@Body() body: PasswordResetPayload) {
+  resetPassword(@Req() req: Request, @Body() body: PasswordResetPayload) {
     if (!body?.resetToken || !body?.password) {
       throw new BadRequestException('resetToken and password are required');
     }
-    return this.auth.resetPassword(body.resetToken, body.password);
+    return this.auth.resetPassword(
+      body.resetToken,
+      body.password,
+      userAgentFrom(req),
+    );
   }
 
   @Patch('me/two-factor')
@@ -151,12 +168,28 @@ export class AuthController {
     return this.auth.me(req.user.sub);
   }
 
+  @Get('sessions')
+  @UseGuards(JwtAuthGuard)
+  sessions(@Req() req: AuthenticatedRequest) {
+    return this.auth.listSessions(req.user.sub, req.user.sid);
+  }
+
+  @Delete('sessions/:id')
+  @HttpCode(204)
+  @UseGuards(JwtAuthGuard)
+  async revokeSession(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    await this.auth.revokeSession(req.user.sub, id, req.user.sid);
+  }
+
   @Post('refresh')
-  refresh(@Body() body: RefreshTokenPayload) {
+  refresh(@Req() req: Request, @Body() body: RefreshTokenPayload) {
     if (!body?.refreshToken) {
       throw new BadRequestException('refreshToken is required');
     }
-    return this.auth.refresh(body.refreshToken);
+    return this.auth.refresh(body.refreshToken, userAgentFrom(req));
   }
 
   @Post('logout')

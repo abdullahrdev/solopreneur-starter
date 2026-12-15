@@ -17,10 +17,11 @@ Legend: **P** priority (P0–P3), **Size** S/M/L/XL.
   - Logout revokes refresh token server-side
   - Compromised-session kill switch for a user
 
-### AUTH-2 — Device / session list
+### AUTH-2 — Device / session list — shipped (SS-7)
 
-- **Type:** Story | **P:** P2 | **Size:** M
+- **Type:** Story | **P:** P2 | **Size:** M | **Status:** Done
 - **Depends on:** AUTH-1
+- **Shipped:** `GET /auth/sessions` and `DELETE /auth/sessions/:id` for the signed-in user; Settings → Sessions marks the current device and revokes one family.
 - **AC:** User can list active sessions and revoke one
 
 ### AUTH-3 — Full password policy
