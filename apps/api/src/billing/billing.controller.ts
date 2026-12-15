@@ -3,14 +3,17 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Headers,
+  Param,
   Post,
   Req,
+  Res,
 } from '@nestjs/common';
 import type { CheckoutRequest, FeaturesResponse } from '@starter/shared';
 import { PAYMENT_PROVIDER_IDS } from '@starter/shared';
 import { ConfigService } from '@nestjs/config';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { Env } from '../config/env.schema';
 import {
   enabledOtpChannels,
@@ -18,12 +21,14 @@ import {
   resolveFeatureFlags,
 } from '../config/features';
 import { BillingService } from './billing.service';
+import { FxRateService } from './fx-rate.service';
 
 @Controller()
 export class BillingController {
   constructor(
     private readonly billing: BillingService,
     private readonly config: ConfigService<Env, true>,
+    private readonly fxRate: FxRateService,
   ) {}
 
   @Get('features')
@@ -50,12 +55,20 @@ export class BillingController {
           infer: true,
         }),
       }),
+      usdToPkrRate: this.fxRate.current()?.rate ?? null,
     };
   }
 
   @Get('billing/providers')
   listProviders() {
     return { providers: this.billing.listProviders() };
+  }
+
+  @Get('billing/redirect/:paymentId')
+  @Header('Content-Type', 'text/html; charset=utf-8')
+  @Header('Cache-Control', 'no-store')
+  walletRedirect(@Param('paymentId') paymentId: string) {
+    return this.billing.renderWalletRedirect(paymentId);
   }
 
   @Post('billing/checkout')
@@ -79,12 +92,35 @@ export class BillingController {
   }
 
   @Post('billing/callbacks/jazzcash')
-  jazzcashCallback(@Body() body: Record<string, string>) {
-    return this.billing.handleProviderReturn('jazzcash', body ?? {});
+  jazzcashCallback(@Body() body: Record<string, string>, @Res() res: Response) {
+    return this.finishWalletCallback(res, 'jazzcash', body);
   }
 
   @Post('billing/callbacks/easypaisa')
-  easypaisaCallback(@Body() body: Record<string, string>) {
-    return this.billing.handleProviderReturn('easypaisa', body ?? {});
+  easypaisaCallback(
+    @Body() body: Record<string, string>,
+    @Res() res: Response,
+  ) {
+    return this.finishWalletCallback(res, 'easypaisa', body);
+  }
+
+  private async finishWalletCallback(
+    res: Response,
+    provider: 'jazzcash' | 'easypaisa',
+    body: Record<string, string> | undefined,
+  ) {
+    const outcome = await this.billing.handleProviderReturn(
+      provider,
+      body ?? {},
+    );
+    const target = this.billing.walletBrowserReturnUrl(
+      outcome.paymentId,
+      outcome.status,
+    );
+    if (target) {
+      res.redirect(303, target);
+      return;
+    }
+    res.status(200).json({ received: true, status: outcome.status });
   }
 }

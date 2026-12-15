@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
+  payableForProvider,
   type CartDto,
   type CartItemDto,
+  type PayableQuote,
   type PaymentProviderId,
   type ProductDto,
 } from '@starter/shared';
@@ -55,7 +57,12 @@ export function CartClient() {
   const [couponCode, setCouponCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
+  const [lineUpdating, setLineUpdating] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
+  const [usdToPkrRate, setUsdToPkrRate] = useState<number | null>(null);
+  const [rateReady, setRateReady] = useState(false);
+  const [checkoutSuccess, setCheckoutSuccess] = useState(false);
+  const [checkoutCancelled, setCheckoutCancelled] = useState(false);
   const catalog = useMemo(
     () =>
       [...products].sort(
@@ -108,6 +115,55 @@ export function CartClient() {
   }, [refresh, refreshProducts]);
 
   useEffect(() => {
+    let active = true;
+    apiFetch('/features')
+      .then(async (res) => {
+        const data = (await res.json().catch(() => null)) as {
+          usdToPkrRate?: unknown;
+        } | null;
+        if (!active) return;
+        const rate = data?.usdToPkrRate;
+        setUsdToPkrRate(
+          typeof rate === 'number' && Number.isFinite(rate) && rate > 0
+            ? rate
+            : null,
+        );
+      })
+      .catch(() => {
+        if (active) setUsdToPkrRate(null);
+      })
+      .finally(() => {
+        if (active) setRateReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [apiFetch]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('checkout') !== 'success') return;
+    setCheckoutSuccess(true);
+    window.history.replaceState(null, '', '/cart');
+  }, []);
+
+  const payable = useMemo(() => {
+    if (!cart?.items.length) return null;
+    const quote: PayableQuote = {
+      subtotal: cart.subtotal,
+      discount: cart.discount,
+      tax: cart.tax,
+      totalAmount: cart.totalAmount,
+      currency: cart.currency,
+    };
+    try {
+      return payableForProvider(quote, provider, usdToPkrRate);
+    } catch {
+      return null;
+    }
+  }, [cart, provider, usdToPkrRate]);
+
+  useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('checkout') !== 'cancelled') return;
     const paymentId = params.get('paymentId');
@@ -120,7 +176,10 @@ export function CartClient() {
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.message ?? 'Could not release stock');
-        if (active) applyCart(data);
+        if (active) {
+          applyCart(data);
+          setCheckoutCancelled(true);
+        }
         await refreshProducts();
       })
       .catch((e) => {
@@ -156,7 +215,7 @@ export function CartClient() {
   }
 
   async function updateQty(itemId: string, quantity: number) {
-    setUpdating(true);
+    setLineUpdating(true);
     setError(null);
     try {
       const res = await apiFetch(`/cart/items/${itemId}`, {
@@ -170,7 +229,7 @@ export function CartClient() {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Update failed');
     } finally {
-      setUpdating(false);
+      setLineUpdating(false);
     }
   }
 
@@ -245,138 +304,170 @@ export function CartClient() {
         </p>
       </div>
 
-      <section className="space-y-2">
-        <h2 className="text-sm font-medium">Add product</h2>
-        <div className="flex flex-wrap gap-2">
-          {catalog.map((p) => (
-            <Button
-              key={p.key}
-              variant="outline"
-              size="sm"
-              disabled={updating || p.stock <= 0}
-              onClick={() => addProduct(p.key)}
-            >
-              {p.name} (${(p.unitAmount / 100).toFixed(2)}) · {p.stock} in stock
-            </Button>
-          ))}
-        </div>
-        {!products.length && (
-          <p className="text-sm text-muted-foreground">
-            No products in the catalog.
-          </p>
-        )}
-      </section>
-
-      <section className="space-y-3">
-        {(cart?.items ?? []).map((item) => (
-          <div
-            key={item.id}
-            className="flex items-center justify-between gap-4 border-b py-2"
-          >
-            <div>
-              <p className="font-medium">{item.name}</p>
-              <p className="text-xs text-muted-foreground">
-                {(item.unitAmount / 100).toFixed(2)}{' '}
-                {item.currency.toUpperCase()}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={updating}
-                onClick={() => updateQty(item.id, item.quantity - 1)}
-              >
-                -
-              </Button>
-              <span className="w-6 text-center text-sm">{item.quantity}</span>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={updating}
-                onClick={() => updateQty(item.id, item.quantity + 1)}
-              >
-                +
-              </Button>
-            </div>
-          </div>
-        ))}
-        {!cart?.items.length && (
-          <p className="text-sm text-muted-foreground">Cart is empty.</p>
-        )}
-      </section>
-
-      {!!cart?.items.length && (
-        <section className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              aria-label="Coupon code"
-              value={couponCode}
-              onChange={(event) => setCouponCode(event.target.value)}
-              placeholder="Coupon code"
-              className="max-w-xs"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              disabled={updating || !couponCode.trim()}
-              onClick={applyCoupon}
-            >
-              Apply
-            </Button>
-            {cart.couponCode && (
-              <Button
-                type="button"
-                variant="outline"
-                disabled={updating}
-                onClick={removeCoupon}
-              >
-                Remove
-              </Button>
-            )}
-          </div>
-          {cart.couponCode && (
-            <p className="text-sm text-muted-foreground">
-              Applied: {cart.couponCode}
-            </p>
-          )}
-          {cart.couponError && (
-            <p className="text-sm text-destructive">{cart.couponError}</p>
-          )}
-          <div className="space-y-1 text-sm">
-            <p>Subtotal: {formatMoney(cart.subtotal, cart.currency)}</p>
-            <p>Discount: {formatMoney(cart.discount, cart.currency)}</p>
-            <p>Tax: {formatMoney(cart.tax, cart.currency)}</p>
-            <p className="font-medium">
-              Total: {formatMoney(cart.totalAmount, cart.currency)}
-            </p>
-          </div>
-          <select
-            className="flex h-9 w-full max-w-xs rounded-md border border-input bg-transparent px-3 text-sm"
-            value={provider}
-            onChange={(e) => setProvider(e.target.value as PaymentProviderId)}
-          >
-            {providers.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-          <div className="flex gap-2">
-            <Button
-              onClick={checkout}
-              disabled={checkingOut || !providers.length}
-            >
-              Checkout
-            </Button>
-            <Button asChild variant="outline">
-              <Link href="/checkout">Checkout page</Link>
-            </Button>
-          </div>
-        </section>
+      {checkoutSuccess && (
+        <p className="text-sm text-foreground" role="status">
+          Payment received. Your checkout was successful.
+        </p>
+      )}
+      {checkoutCancelled && (
+        <p className="text-sm text-foreground" role="status">
+          Payment Cancelled
+        </p>
       )}
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      <div className="space-y-3">
+        <section className="space-y-2">
+          <h2 className="text-sm font-medium">Add product</h2>
+          <div className="flex flex-wrap gap-2">
+            {catalog.map((p) => (
+              <Button
+                key={p.key}
+                variant="outline"
+                size="sm"
+                disabled={updating || p.stock <= 0}
+                onClick={() => addProduct(p.key)}
+              >
+                {p.name} ({formatMoney(p.unitAmount, p.currency)}) · {p.stock}{' '}
+                in stock
+              </Button>
+            ))}
+          </div>
+          {!products.length && (
+            <p className="text-sm text-muted-foreground">
+              No products in the catalog.
+            </p>
+          )}
+        </section>
+
+        <div>
+          <section className="space-y-3">
+            {(cart?.items ?? []).map((item) => (
+              <div
+                key={item.id}
+                className="flex items-center justify-between gap-4 border-b py-2"
+              >
+                <div>
+                  <p className="font-medium">{item.name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {formatMoney(item.unitAmount, item.currency)}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={updating || lineUpdating}
+                    onClick={() => updateQty(item.id, item.quantity - 1)}
+                  >
+                    -
+                  </Button>
+                  <span className="w-6 text-center text-sm">
+                    {item.quantity}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={updating || lineUpdating}
+                    onClick={() => updateQty(item.id, item.quantity + 1)}
+                  >
+                    +
+                  </Button>
+                </div>
+              </div>
+            ))}
+            {!cart?.items.length && (
+              <p className="text-sm text-muted-foreground">Cart is empty.</p>
+            )}
+          </section>
+
+          {error && <p className="mt-3 text-sm text-destructive">{error}</p>}
+
+          {!!cart?.items.length && (
+            <section className={`${error ? 'mt-3' : 'mt-6'} space-y-3`}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  aria-label="Coupon code"
+                  value={couponCode}
+                  onChange={(event) => setCouponCode(event.target.value)}
+                  placeholder="Coupon code"
+                  className="max-w-xs"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={updating || !couponCode.trim()}
+                  onClick={applyCoupon}
+                >
+                  Apply
+                </Button>
+                {cart.couponCode && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={updating}
+                    onClick={removeCoupon}
+                  >
+                    Remove
+                  </Button>
+                )}
+              </div>
+              {cart.couponCode && (
+                <p className="text-sm text-muted-foreground">
+                  Applied: {cart.couponCode}
+                </p>
+              )}
+              {cart.couponError && (
+                <p className="text-sm text-destructive">{cart.couponError}</p>
+              )}
+              {payable ? (
+                <div className="space-y-1 text-sm">
+                  <p>
+                    Subtotal: {formatMoney(payable.subtotal, payable.currency)}
+                  </p>
+                  <p>
+                    Discount: {formatMoney(payable.discount, payable.currency)}
+                  </p>
+                  <p>Tax: {formatMoney(payable.tax, payable.currency)}</p>
+                  <p className="font-medium">
+                    Total: {formatMoney(payable.totalAmount, payable.currency)}
+                  </p>
+                </div>
+              ) : (
+                rateReady && (
+                  <p className="text-sm text-destructive">
+                    USD to PKR rate is unavailable. Wallet totals cannot be
+                    shown.
+                  </p>
+                )
+              )}
+              <select
+                className="flex h-9 w-full max-w-xs rounded-md border border-input bg-transparent px-3 text-sm"
+                value={provider}
+                onChange={(e) =>
+                  setProvider(e.target.value as PaymentProviderId)
+                }
+              >
+                {providers.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+              <div className="flex gap-2">
+                <Button
+                  onClick={checkout}
+                  disabled={checkingOut || !providers.length || !payable}
+                >
+                  Checkout
+                </Button>
+                <Button asChild variant="outline">
+                  <Link href="/checkout">Checkout page</Link>
+                </Button>
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

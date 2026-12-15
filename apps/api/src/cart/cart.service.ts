@@ -4,12 +4,17 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  currencyAllowed,
+  payableForProvider,
   type AddCartItemPayload,
   type CartCheckoutPayload,
   type CartDto,
   type CartItemDto,
+  type PayableQuote,
+  type PaymentProviderId,
 } from '@starter/shared';
 import { BillingService } from '../billing/billing.service';
+import { FxRateService } from '../billing/fx-rate.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { quoteCart, type QuoteCoupon } from './cart-quote';
 
@@ -20,6 +25,7 @@ export class CartService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly billing: BillingService,
+    private readonly fxRate: FxRateService,
   ) {}
 
   async getCart(userId?: string, sessionId?: string): Promise<CartDto> {
@@ -222,10 +228,25 @@ export class CartService {
 
     try {
       const dto = await this.toDto(cart.id);
-      return await this.billing.createCheckout({
-        provider: payload.provider,
-        amount: dto.totalAmount,
+      const quote = {
+        subtotal: dto.subtotal,
+        discount: dto.discount,
+        tax: dto.tax,
+        totalAmount: dto.totalAmount,
         currency: dto.currency,
+      };
+      const fx = currencyAllowed(payload.provider, quote.currency)
+        ? null
+        : this.fxRate.current();
+      const payable = this.payableQuote(
+        quote,
+        payload.provider,
+        fx?.rate ?? null,
+      );
+      const checkout = {
+        provider: payload.provider,
+        amount: payable.totalAmount,
+        currency: payable.currency,
         description: dto.items
           .map((i) => `${i.name} x${i.quantity}`)
           .join(', '),
@@ -237,7 +258,10 @@ export class CartService {
             quantity: item.quantity,
           })),
         },
-      });
+      };
+      return fx
+        ? await this.billing.createCheckout(checkout, { fx })
+        : await this.billing.createCheckout(checkout);
     } catch (error) {
       await this.restoreStock(reserved);
       throw error;
@@ -350,6 +374,20 @@ export class CartService {
       couponCode,
       couponError: quote.couponError,
     };
+  }
+
+  private payableQuote(
+    quote: PayableQuote,
+    provider: PaymentProviderId,
+    rate: number | null,
+  ): PayableQuote {
+    try {
+      return payableForProvider(quote, provider, rate);
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'Currency is not allowed',
+      );
+    }
   }
 
   private quoteLines(
