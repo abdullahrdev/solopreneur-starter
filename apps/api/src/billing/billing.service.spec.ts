@@ -249,28 +249,48 @@ describe('BillingService reservations', () => {
     expect(prisma.payment.create).not.toHaveBeenCalled();
   });
 
-  it.each(['', '0', '-1', 'abc', undefined])(
-    'rejects wallet checkout when USD_TO_PKR_RATE is %p',
-    async (rate) => {
+  it.each(['jazzcash', 'easypaisa'] as const)(
+    'charges a PKR %s checkout without an FX rate',
+    async (provider) => {
+      const createCheckout = jest.fn().mockResolvedValue({
+        provider,
+        checkoutUrl: `http://localhost:3001/billing/redirect/pay1`,
+        paymentId: 'pay1',
+        providerRef: 'WALLET1',
+      });
+      registry.get.mockReturnValue({
+        createCheckout,
+        handleWebhook,
+        expireCheckout,
+      });
       config.get.mockImplementation((key: string) =>
-        key === 'USD_TO_PKR_RATE' ? rate : 'http://localhost:3000',
+        key === 'FRONTEND_URL' ? 'http://localhost:3000' : undefined,
       );
+      prisma.payment.create.mockResolvedValue({ id: 'pay1' });
+      prisma.payment.update.mockResolvedValue({ id: 'pay1' });
 
-      await expect(
-        service.createCheckout({
-          provider: 'jazzcash',
-          amount: 50000,
-          currency: 'pkr',
-        }),
-      ).rejects.toThrow('USD_TO_PKR_RATE must be a positive number');
-      await expect(
-        service.createCheckout({
-          provider: 'easypaisa',
+      await service.createCheckout({
+        provider,
+        amount: 50000,
+        currency: 'pkr',
+        reservation,
+      });
+
+      expect(prisma.payment.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          provider,
           amount: 50000,
           currency: 'PKR',
+          metadata: {
+            cartId: 'cart1',
+            lines: [{ productKey: 'pro_plan', quantity: 2 }],
+          },
         }),
-      ).rejects.toThrow('USD_TO_PKR_RATE must be a positive number');
-      expect(prisma.payment.create).not.toHaveBeenCalled();
+      });
+      expect(config.get).not.toHaveBeenCalledWith(
+        'USD_TO_PKR_RATE',
+        expect.anything(),
+      );
     },
   );
 
@@ -332,12 +352,22 @@ describe('BillingService reservations', () => {
     prisma.payment.create.mockResolvedValue({ id: 'pay1' });
     prisma.payment.update.mockResolvedValue({ id: 'pay1' });
 
-    await service.createCheckout({
-      provider: 'jazzcash',
-      amount: 893200,
-      currency: 'pkr',
-      reservation,
-    });
+    await service.createCheckout(
+      {
+        provider: 'jazzcash',
+        amount: 893200,
+        currency: 'pkr',
+        reservation,
+      },
+      {
+        fx: {
+          rate: 280,
+          source: 'fallback',
+          asOf: null,
+          fetchedAt: '2026-12-15T00:00:00.000Z',
+        },
+      },
+    );
 
     expect(prisma.payment.create).toHaveBeenCalledWith({
       data: expect.objectContaining({

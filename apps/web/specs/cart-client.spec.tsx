@@ -406,6 +406,90 @@ describe('CartClient stock errors', () => {
     expect(screen.getByRole('button', { name: 'Checkout' })).toBeDisabled();
   });
 
+  it('explains that Stripe cannot charge a PKR cart', async () => {
+    fetchMock.mockImplementation((input: RequestInfo) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/features')) return json({ usdToPkrRate: 280 });
+      if (url.endsWith('/products')) return json([]);
+      if (url.endsWith('/cart')) {
+        return json({
+          ...cart(1),
+          items: [
+            {
+              ...cart(1).items[0],
+              unitAmount: 50000,
+              currency: 'pkr',
+              lineTotal: 50000,
+            },
+          ],
+          subtotal: 50000,
+          discount: 0,
+          tax: 5000,
+          totalAmount: 55000,
+          currency: 'pkr',
+        });
+      }
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+
+    expect(
+      await screen.findByText('Stripe does not support PKR checkout.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'USD to PKR rate is unavailable. Wallet totals cannot be shown.',
+      ),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Total: 550.00 PKR')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Checkout' })).toBeDisabled();
+  });
+
+  it('shows PKR totals for a PKR cart on JazzCash without a rate', async () => {
+    process.env.NEXT_PUBLIC_PAYMENT_PROVIDERS = 'jazzcash';
+    fetchMock.mockImplementation((input: RequestInfo) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/features')) return json({ usdToPkrRate: null });
+      if (url.endsWith('/products')) return json([]);
+      if (url.endsWith('/cart')) {
+        return json({
+          ...cart(1),
+          items: [
+            {
+              ...cart(1).items[0],
+              unitAmount: 50000,
+              currency: 'pkr',
+              lineTotal: 50000,
+            },
+          ],
+          subtotal: 50000,
+          discount: 0,
+          tax: 5000,
+          totalAmount: 55000,
+          currency: 'pkr',
+        });
+      }
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+
+    expect(await screen.findByText('Total: 550.00 PKR')).toBeInTheDocument();
+    expect(screen.getByText('Subtotal: 500.00 PKR')).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'USD to PKR rate is unavailable. Wallet totals cannot be shown.',
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Stripe does not support PKR checkout.'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Checkout' })).toBeEnabled();
+  });
+
   it('shows a success message after checkout=success without cancelling', async () => {
     window.history.pushState(null, '', '/cart?checkout=success&paymentId=pay1');
 

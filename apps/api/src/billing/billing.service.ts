@@ -140,12 +140,9 @@ export class BillingService {
     }
     const wallet =
       input.provider === 'jazzcash' || input.provider === 'easypaisa';
-    const fx = wallet ? (options?.fx ?? this.fxRate.current()) : null;
-    if (wallet && !fx) {
-      throw new BadRequestException(
-        'USD_TO_PKR_RATE must be a positive number',
-      );
-    }
+    // A PKR charge is already in the wallet currency. The FX quote is present
+    // only when the cart converted USD to PKR before calling checkout.
+    const fx = wallet ? (options?.fx ?? null) : null;
 
     const data: Prisma.PaymentUncheckedCreateInput = {
       userId: input.userId,

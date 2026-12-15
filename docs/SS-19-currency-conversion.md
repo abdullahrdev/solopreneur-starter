@@ -58,9 +58,9 @@ Cart checkout converts with `FxRateService.current()` and passes that same quote
 | `usdToPkrRateSource` | `frankfurter` or `fallback`                  |
 | `usdToPkrRateAsOf`   | Frankfurter date, or `null` for the fallback |
 
-Later refreshes do not change that payment. Stripe payments do not store a rate. A direct `POST /billing/checkout` for JazzCash snapshots the rate current at insert time. The browser cannot supply the rate.
+Later refreshes do not change that payment. Stripe payments do not store a rate. A PKR cart charged through JazzCash does not look up or store a rate. The browser cannot supply the rate.
 
-If no fresh cache and no fallback exist, JazzCash checkout is rejected with `USD_TO_PKR_RATE must be a positive number` and no payment row is created. The cart shows “USD to PKR rate is unavailable. Wallet totals cannot be shown.” and disables Checkout.
+If a USD cart has no fresh cache and no fallback, JazzCash checkout is rejected with `USD_TO_PKR_RATE must be a positive number` and no payment row is created. The cart shows “USD to PKR rate is unavailable. Wallet totals cannot be shown.” and disables Checkout. A cart that is already priced in PKR skips the rate and charges that amount.
 
 ## How to test
 

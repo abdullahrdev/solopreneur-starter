@@ -420,6 +420,57 @@ describe('CartService', () => {
     );
   });
 
+  it('charges a PKR cart on JazzCash without an FX rate', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 50000,
+      currency: 'pkr',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+    billing.createCheckout.mockResolvedValue({
+      checkoutUrl: 'http://localhost:3001/billing/redirect/pay_1',
+    });
+
+    await service.checkout({ provider: 'jazzcash' }, undefined, 'sess');
+
+    expect(billing.createCheckout).toHaveBeenCalledTimes(1);
+    expect(billing.createCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'jazzcash',
+        amount: 55000,
+        currency: 'pkr',
+      }),
+    );
+    expect(config.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects a USD JazzCash checkout when the FX rate is missing', async () => {
+    const line = {
+      id: 'item1',
+      productKey: 'starter_plan',
+      quantity: 1,
+      unitAmount: 2900,
+      currency: 'usd',
+    };
+    prisma.cartItem.findMany.mockResolvedValue([line]);
+    prisma.product.updateMany.mockResolvedValue({ count: 1 });
+    mockReadableCart([line]);
+
+    await expect(
+      service.checkout({ provider: 'jazzcash' }, undefined, 'sess'),
+    ).rejects.toThrow('USD_TO_PKR_RATE must be a positive number');
+    expect(billing.createCheckout).not.toHaveBeenCalled();
+    expect(prisma.product.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { stock: { increment: 1 } },
+      }),
+    );
+  });
+
   it('rejects a PKR cart on Stripe before billing', async () => {
     const line = {
       id: 'item1',

@@ -39,6 +39,8 @@ function formatMoney(cents: number, currency: string) {
   return `${(cents / 100).toFixed(2)} ${currency.toUpperCase()}`;
 }
 
+type PayableFailure = 'missing-rate' | 'stripe-pkr';
+
 async function getAccessToken(): Promise<string | null> {
   const res = await fetch('/api/session', { cache: 'no-store' });
   if (!res.ok) return null;
@@ -147,8 +149,10 @@ export function CartClient() {
     window.history.replaceState(null, '', '/cart');
   }, []);
 
-  const payable = useMemo(() => {
-    if (!cart?.items.length) return null;
+  const payableState = useMemo(() => {
+    if (!cart?.items.length) {
+      return { payable: null, failure: null as PayableFailure | null };
+    }
     const quote: PayableQuote = {
       subtotal: cart.subtotal,
       discount: cart.discount,
@@ -157,11 +161,25 @@ export function CartClient() {
       currency: cart.currency,
     };
     try {
-      return payableForProvider(quote, provider, usdToPkrRate);
-    } catch {
-      return null;
+      return {
+        payable: payableForProvider(quote, provider, usdToPkrRate),
+        failure: null as PayableFailure | null,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message === 'USD_TO_PKR_RATE must be a positive number') {
+        return { payable: null, failure: 'missing-rate' as const };
+      }
+      if (
+        provider === 'stripe' &&
+        quote.currency.trim().toLowerCase() === 'pkr'
+      ) {
+        return { payable: null, failure: 'stripe-pkr' as const };
+      }
+      return { payable: null, failure: null };
     }
   }, [cart, provider, usdToPkrRate]);
+  const payable = payableState.payable;
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -432,14 +450,15 @@ export function CartClient() {
                     Total: {formatMoney(payable.totalAmount, payable.currency)}
                   </p>
                 </div>
-              ) : (
-                rateReady && (
-                  <p className="text-sm text-destructive">
-                    USD to PKR rate is unavailable. Wallet totals cannot be
-                    shown.
-                  </p>
-                )
-              )}
+              ) : payableState.failure === 'missing-rate' && rateReady ? (
+                <p className="text-sm text-destructive">
+                  USD to PKR rate is unavailable. Wallet totals cannot be shown.
+                </p>
+              ) : payableState.failure === 'stripe-pkr' ? (
+                <p className="text-sm text-destructive">
+                  Stripe does not support PKR checkout.
+                </p>
+              ) : null}
               <select
                 className="flex h-9 w-full max-w-xs rounded-md border border-input bg-transparent px-3 text-sm"
                 value={provider}
