@@ -28,7 +28,7 @@ export class StripeProvider implements PaymentProvider {
   ): Promise<CheckoutResponse> {
     const successUrl =
       input.successUrl ??
-      `${context.frontendUrl}/?checkout=success&paymentId=${context.paymentId}`;
+      `${context.frontendUrl}/cart?checkout=success&paymentId=${context.paymentId}`;
     const cancelUrl =
       input.cancelUrl ??
       `${context.frontendUrl}/cart?checkout=cancelled&paymentId=${context.paymentId}`;

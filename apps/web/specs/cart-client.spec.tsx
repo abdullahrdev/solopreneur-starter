@@ -40,6 +40,7 @@ describe('CartClient stock errors', () => {
   const fetchMock = jest.fn();
 
   beforeEach(() => {
+    fetchMock.mockClear();
     fetchMock.mockImplementation((input: RequestInfo, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith('/api/session')) return json({ accessToken: null });
@@ -235,6 +236,170 @@ describe('CartClient stock errors', () => {
       .map((node) => node.textContent);
     expect(names).toEqual(['Starter Plan', 'Pro Plan']);
   });
+
+  it('deletes a line whose quantity is above the available stock', async () => {
+    fetchMock.mockImplementation((input: RequestInfo, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/products')) {
+        return json([
+          {
+            key: 'starter_plan',
+            name: 'Starter Plan',
+            unitAmount: 2900,
+            currency: 'usd',
+            stock: 1,
+          },
+        ]);
+      }
+      if (url.endsWith('/cart/items/item1') && init?.method === 'DELETE') {
+        return json({
+          id: 'cart1',
+          items: [],
+          totalAmount: 0,
+          currency: 'usd',
+        });
+      }
+      if (url.endsWith('/cart')) return json(cart(12));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+    expect(await screen.findByText('12')).toBeInTheDocument();
+    expect(screen.getByText(/Total: 348.00 USD/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Cart is empty.')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Total:/)).not.toBeInTheDocument();
+    const remove = fetchMock.mock.calls.find((call) => {
+      const init = call[1] as RequestInit | undefined;
+      return (
+        String(call[0]).endsWith('/cart/items/item1') &&
+        init?.method === 'DELETE'
+      );
+    });
+    expect(remove).toBeTruthy();
+  });
+
+  it('shows Out of Stock on the catalog button and the cart line', async () => {
+    fetchMock.mockImplementation((input: RequestInfo) => {
+      const url = String(input);
+      if (url.endsWith('/api/session')) return json({ accessToken: null });
+      if (url.endsWith('/products')) {
+        return json([
+          {
+            key: 'starter_plan',
+            name: 'Starter Plan',
+            unitAmount: 2900,
+            currency: 'usd',
+            stock: 0,
+          },
+        ]);
+      }
+      if (url.endsWith('/cart')) return json(cart(1));
+      return json({ message: `unexpected ${url}` }, 500);
+    });
+
+    render(<CartClient />);
+
+    expect(
+      await screen.findByRole('button', {
+        name: 'Starter Plan ($29.00) · Out of Stock',
+      }),
+    ).toBeDisabled();
+    expect(screen.getByText('Out of Stock')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
+    expect(screen.queryByText(/0 in stock/)).not.toBeInTheDocument();
+  });
+
+  it.each(['stripe', 'jazzcash', 'easypaisa'] as const)(
+    'shows an empty cart after a confirmed %s payment',
+    async (provider) => {
+      window.history.pushState(
+        null,
+        '',
+        '/cart?checkout=success&paymentId=pay1',
+      );
+      fetchMock.mockImplementation((input: RequestInfo, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/session')) return json({ accessToken: null });
+        if (url.endsWith('/billing/payments/pay1')) {
+          return json({ id: 'pay1', status: 'completed', provider });
+        }
+        if (url.endsWith('/products')) {
+          return json([
+            {
+              key: 'starter_plan',
+              name: 'Starter Plan',
+              unitAmount: 2900,
+              currency: 'usd',
+              stock: 10,
+            },
+          ]);
+        }
+        if (url.endsWith('/cart')) {
+          return json({
+            id: 'cart1',
+            items: [],
+            totalAmount: 0,
+            currency: 'usd',
+          });
+        }
+        return json({ message: `unexpected ${url}` }, 500);
+      });
+
+      render(<CartClient />);
+
+      expect(await screen.findByText('Payment confirmed')).toBeInTheDocument();
+      expect(screen.getByText('Cart is empty.')).toBeInTheDocument();
+      expect(
+        fetchMock.mock.calls.some((call) => {
+          const init = call[1] as RequestInit | undefined;
+          return init?.method === 'DELETE';
+        }),
+      ).toBe(false);
+    },
+  );
+
+  it.each(['pending', 'failed', 'cancelled'] as const)(
+    'keeps the cart when a success return is still %s',
+    async (status) => {
+      window.history.pushState(
+        null,
+        '',
+        '/cart?checkout=success&paymentId=pay1',
+      );
+      fetchMock.mockImplementation((input: RequestInfo) => {
+        const url = String(input);
+        if (url.endsWith('/api/session')) return json({ accessToken: null });
+        if (url.endsWith('/billing/payments/pay1')) {
+          return json({ id: 'pay1', status, provider: 'stripe' });
+        }
+        if (url.endsWith('/products')) {
+          return json([
+            {
+              key: 'starter_plan',
+              name: 'Starter Plan',
+              unitAmount: 2900,
+              currency: 'usd',
+              stock: 10,
+            },
+          ]);
+        }
+        if (url.endsWith('/cart')) return json(cart(1));
+        return json({ message: `unexpected ${url}` }, 500);
+      });
+
+      render(<CartClient />);
+
+      expect(await screen.findByText('1')).toBeInTheDocument();
+      expect(screen.queryByText('Payment confirmed')).not.toBeInTheDocument();
+      expect(screen.queryByText('Cart is empty.')).not.toBeInTheDocument();
+    },
+  );
 
   it('releases stock when the customer cancels checkout', async () => {
     window.history.pushState(
