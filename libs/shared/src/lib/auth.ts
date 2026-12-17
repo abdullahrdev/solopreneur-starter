@@ -106,7 +106,13 @@ export interface TwoFactorUpdatePayload {
 
 export interface OAuthExchangePayload {
   provider: OAuthProviderId;
-  providerAccountId: string;
+  /**
+   * Google ID token. Required for Google. The API verifies this token and
+   * ignores email, name, and providerAccountId for that provider.
+   */
+  idToken?: string;
+  /** Apple scaffold only. Ignored for Google. */
+  providerAccountId?: string;
   email?: string | null;
   name?: string | null;
 }
