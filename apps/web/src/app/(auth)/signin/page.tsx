@@ -1,13 +1,6 @@
-import { OtpAuthForm } from '@/components/auth/otp-auth-form';
+import { SignInPanel } from '@/components/auth/signin-panel';
+import { isGoogleAuthConfigured } from '@/lib/google-auth';
 
 export default function SignInPage() {
-  return (
-    <main className="flex min-h-screen items-center justify-center p-6">
-      <OtpAuthForm
-        purpose="signin"
-        title="Sign in"
-        subtitle="Use email or WhatsApp OTP to continue."
-      />
-    </main>
-  );
+  return <SignInPanel googleEnabled={isGoogleAuthConfigured()} />;
 }

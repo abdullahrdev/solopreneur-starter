@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Resend } from 'resend';
 import type { Env } from '../../../config/env.schema';
@@ -9,10 +9,12 @@ export class EmailOtpChannel implements OtpChannel {
   readonly id = 'email' as const;
   private readonly logger = new Logger(EmailOtpChannel.name);
   private readonly resend: Resend | null;
+  private readonly nodeEnv: string;
 
   constructor(private readonly config: ConfigService<Env, true>) {
     const apiKey = this.config.get('RESEND_API_KEY', { infer: true });
     this.resend = apiKey ? new Resend(apiKey) : null;
+    this.nodeEnv = this.config.get('NODE_ENV', { infer: true });
   }
 
   async send(destination: string, code: string): Promise<void> {
@@ -34,7 +36,15 @@ export class EmailOtpChannel implements OtpChannel {
     });
 
     if (error) {
-      throw new Error(`Failed to send OTP email: ${error.message}`);
+      if (this.nodeEnv === 'development') {
+        this.logger.warn(
+          `Resend send failed (${error.message}) — OTP for ${destination}: ${code}`,
+        );
+        return;
+      }
+      throw new BadGatewayException(
+        `Failed to send OTP email: ${error.message}`,
+      );
     }
   }
 }

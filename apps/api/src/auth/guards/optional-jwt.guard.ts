@@ -1,6 +1,6 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { JwtService } from '../jwt.service';
-import type { AuthenticatedRequest } from './jwt-auth.guard';
+import type { OptionalAuthRequest } from './jwt-auth.guard';
 
 /** Attaches user when Bearer token is present; does not fail when absent. */
 @Injectable()
@@ -8,7 +8,7 @@ export class OptionalJwtAuthGuard implements CanActivate {
   constructor(private readonly jwt: JwtService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
+    const request = context.switchToHttp().getRequest<OptionalAuthRequest>();
     const header = request.headers.authorization;
     if (!header?.startsWith('Bearer ')) {
       return true;

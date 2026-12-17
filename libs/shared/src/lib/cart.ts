@@ -1,26 +1,12 @@
 import type { PaymentProviderId } from './billing';
 
-export interface DemoProduct {
+export interface ProductDto {
   key: string;
   name: string;
   unitAmount: number;
   currency: string;
+  stock: number;
 }
-
-export const DEMO_PRODUCTS: DemoProduct[] = [
-  {
-    key: 'starter_plan',
-    name: 'Starter Plan',
-    unitAmount: 2900,
-    currency: 'usd',
-  },
-  {
-    key: 'pro_plan',
-    name: 'Pro Plan',
-    unitAmount: 7900,
-    currency: 'usd',
-  },
-];
 
 export interface CartItemDto {
   id: string;
@@ -35,13 +21,22 @@ export interface CartItemDto {
 export interface CartDto {
   id: string;
   items: CartItemDto[];
+  subtotal: number;
+  discount: number;
+  tax: number;
   totalAmount: number;
   currency: string;
+  couponCode: string | null;
+  couponError: string | null;
 }
 
 export interface AddCartItemPayload {
   productKey: string;
   quantity?: number;
+}
+
+export interface ApplyCouponPayload {
+  code: string;
 }
 
 export interface UpdateCartItemPayload {
@@ -50,4 +45,8 @@ export interface UpdateCartItemPayload {
 
 export interface CartCheckoutPayload {
   provider: PaymentProviderId;
+}
+
+export interface CancelCartCheckoutPayload {
+  paymentId: string;
 }

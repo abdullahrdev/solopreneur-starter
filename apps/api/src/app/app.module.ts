@@ -7,6 +7,7 @@ import { CartModule } from '../cart/cart.module';
 import { envSchema } from '../config/env.schema';
 import { HealthController } from '../health/health.controller';
 import { PrismaModule } from '../prisma/prisma.module';
+import { ProductsModule } from '../products/products.module';
 import { UsersController } from '../users/users.controller';
 
 @Module({
@@ -20,6 +21,7 @@ import { UsersController } from '../users/users.controller';
     BillingModule,
     AdminModule,
     CartModule,
+    ProductsModule,
   ],
   controllers: [HealthController, UsersController],
 })

@@ -1,9 +1,7 @@
-import Link from 'next/link';
 import { cookies } from 'next/headers';
 import { getClientFeatureFlags, getApiUrl } from '@/lib/features';
 import { SESSION_COOKIE } from '@/lib/session';
-import { Button } from '@/components/ui/button';
-import { SignOutButton } from '@/components/sign-out-button';
+import { SiteNav } from '@/components/site-nav';
 
 export async function SiteHeader() {
   const flags = getClientFeatureFlags();
@@ -29,42 +27,13 @@ export async function SiteHeader() {
   }
 
   return (
-    <header className="flex w-full items-center justify-between border-b px-6 py-3">
-      <nav className="flex items-center gap-4 text-sm">
-        <Link href="/" className="font-semibold">
-          Starter
-        </Link>
-        {flags.cart && (
-          <Link
-            href="/cart"
-            className="text-muted-foreground hover:text-foreground"
-          >
-            Cart
-          </Link>
-        )}
-        {flags.adminDashboard && role === 'ADMIN' && (
-          <Link
-            href="/admin"
-            className="text-muted-foreground hover:text-foreground"
-          >
-            Admin
-          </Link>
-        )}
-      </nav>
-      <div className="flex items-center gap-2">
-        {signedIn ? (
-          <SignOutButton />
-        ) : (
-          <>
-            <Button asChild variant="ghost" size="sm">
-              <Link href="/signin">Sign in</Link>
-            </Button>
-            <Button asChild size="sm">
-              <Link href="/signup">Sign up</Link>
-            </Button>
-          </>
-        )}
-      </div>
+    <header className="flex w-full items-center justify-between border-b px-4 py-3 md:px-6">
+      <SiteNav
+        signedIn={signedIn}
+        role={role}
+        showCart={flags.cart}
+        showAdmin={flags.adminDashboard}
+      />
     </header>
   );
 }

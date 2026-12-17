@@ -18,9 +18,15 @@ type Props = {
   purpose: OtpPurpose;
   title: string;
   subtitle: string;
+  showLinks?: boolean;
 };
 
-export function OtpAuthForm({ purpose, title, subtitle }: Props) {
+export function OtpAuthForm({
+  purpose,
+  title,
+  subtitle,
+  showLinks = true,
+}: Props) {
   const router = useRouter();
   const apiUrl = getApiUrl();
   const channels = useMemo(() => getClientOtpChannels(), []);
@@ -29,8 +35,6 @@ export function OtpAuthForm({ purpose, title, subtitle }: Props) {
   const [destination, setDestination] = useState('');
   const [challengeId, setChallengeId] = useState('');
   const [code, setCode] = useState('');
-  const [resetToken, setResetToken] = useState('');
-  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -63,48 +67,54 @@ export function OtpAuthForm({ purpose, title, subtitle }: Props) {
         body: JSON.stringify({ challengeId, code }),
       });
       const data = await res.json();
+      // #region agent log
+      fetch(
+        'http://127.0.0.1:7713/ingest/1c62e365-7647-4e60-9223-b8685e689eac',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Debug-Session-Id': '7d0e7c',
+          },
+          body: JSON.stringify({
+            sessionId: '7d0e7c',
+            runId: 'post-fix',
+            hypothesisId: 'D',
+            location: 'otp-auth-form.tsx:verifyCode',
+            message: 'OTP verify response on client',
+            data: {
+              purpose,
+              ok: res.ok,
+              status: res.status,
+              message: data.message ?? null,
+              hasAccessToken: Boolean(data.accessToken),
+              hasRefreshToken: Boolean(data.refreshToken),
+              hasPasswordChangeToken: Boolean(data.passwordChangeToken),
+            },
+            timestamp: Date.now(),
+          }),
+        },
+      ).catch(() => undefined);
+      // #endregion
       if (!res.ok) throw new Error(data.message ?? 'Verify failed');
+
+      if (!data.accessToken || !data.refreshToken) {
+        throw new Error(data.message ?? 'Verify failed');
+      }
 
       await fetch('/api/session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accessToken: data.accessToken }),
+        body: JSON.stringify({
+          accessToken: data.accessToken,
+          refreshToken: data.refreshToken,
+        }),
       });
-
-      if (purpose === 'forgot_password' && data.resetToken) {
-        setResetToken(data.resetToken);
-        return;
-      }
 
       router.push(data.user?.role === 'ADMIN' ? '/admin' : '/');
       router.refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Verify failed');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function submitPasswordReset() {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`${apiUrl}/auth/password/reset`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resetToken, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? 'Reset failed');
-      await fetch('/api/session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accessToken: data.accessToken }),
-      });
-      router.push('/');
-      router.refresh();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Reset failed');
     } finally {
       setLoading(false);
     }
@@ -117,71 +127,51 @@ export function OtpAuthForm({ purpose, title, subtitle }: Props) {
         <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p>
       </div>
 
-      {!resetToken && (
-        <div className="space-y-4">
-          {channels.length > 1 && (
-            <div className="space-y-2">
-              <Label>Channel</Label>
-              <select
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
-                value={channel}
-                onChange={(e) => setChannel(e.target.value as OtpChannelId)}
-              >
-                {channels.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+      <div className="space-y-4">
+        {channels.length > 1 && (
           <div className="space-y-2">
-            <Label>{channel === 'email' ? 'Email' : 'Phone'}</Label>
-            <Input
-              value={destination}
-              onChange={(e) => setDestination(e.target.value)}
-              placeholder={
-                channel === 'email' ? 'you@example.com' : '+923001234567'
-              }
-            />
+            <Label>Channel</Label>
+            <select
+              className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
+              value={channel}
+              onChange={(e) => setChannel(e.target.value as OtpChannelId)}
+            >
+              {channels.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
           </div>
-          <Button onClick={requestCode} disabled={loading || !destination}>
-            Send code
-          </Button>
-
-          {challengeId && (
-            <div className="space-y-2">
-              <Label>Code</Label>
-              <Input
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="6-digit code"
-              />
-              <Button onClick={verifyCode} disabled={loading || !code}>
-                Verify
-              </Button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {resetToken && (
+        )}
         <div className="space-y-2">
-          <Label>New password</Label>
+          <Label>{channel === 'email' ? 'Email' : 'Phone'}</Label>
           <Input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="At least 8 characters"
+            value={destination}
+            onChange={(e) => setDestination(e.target.value)}
+            placeholder={
+              channel === 'email' ? 'you@example.com' : '+923001234567'
+            }
           />
-          <Button
-            onClick={submitPasswordReset}
-            disabled={loading || password.length < 8}
-          >
-            Save password
-          </Button>
         </div>
-      )}
+        <Button onClick={requestCode} disabled={loading || !destination}>
+          Send code
+        </Button>
+
+        {challengeId && (
+          <div className="space-y-2">
+            <Label>Code</Label>
+            <Input
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder="6-digit code"
+            />
+            <Button onClick={verifyCode} disabled={loading || !code}>
+              Verify
+            </Button>
+          </div>
+        )}
+      </div>
 
       {(flags.oauthGoogle || flags.oauthApple) &&
         purpose !== 'forgot_password' && (
@@ -212,23 +202,25 @@ export function OtpAuthForm({ purpose, title, subtitle }: Props) {
           </div>
         )}
 
-      <div className="flex gap-3 text-sm text-muted-foreground">
-        {purpose !== 'signin' && (
-          <Link className="underline" href="/signin">
-            Sign in
-          </Link>
-        )}
-        {purpose !== 'signup' && (
-          <Link className="underline" href="/signup">
-            Sign up
-          </Link>
-        )}
-        {purpose !== 'forgot_password' && (
-          <Link className="underline" href="/forgot-password">
-            Forgot password
-          </Link>
-        )}
-      </div>
+      {showLinks && (
+        <div className="flex flex-wrap gap-3 text-sm text-muted-foreground">
+          {purpose !== 'signin' && (
+            <Link className="underline" href="/signin">
+              Sign in
+            </Link>
+          )}
+          {purpose !== 'signup' && (
+            <Link className="underline" href="/signup">
+              Sign up
+            </Link>
+          )}
+          {purpose === 'signin' && (
+            <Link className="underline" href="/forgot-password">
+              Forgot password?
+            </Link>
+          )}
+        </div>
+      )}
 
       {error && <p className="text-sm text-destructive">{error}</p>}
     </div>

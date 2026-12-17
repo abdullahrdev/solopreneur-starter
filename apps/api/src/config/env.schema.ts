@@ -1,6 +1,12 @@
 import { z } from 'zod';
+import { parseUsdToPkrRate } from '@starter/shared';
 
 const boolish = z.string().optional();
+
+function googleOAuthEnabled(value: string | undefined) {
+  if (!value?.trim()) return false;
+  return !['0', 'false', 'off', 'no'].includes(value.trim().toLowerCase());
+}
 
 export const envSchema = z
   .object({
@@ -11,9 +17,13 @@ export const envSchema = z
     DATABASE_URL: z.string().min(1),
     FRONTEND_URL: z.string().url().default('http://localhost:3000'),
     JWT_SECRET: z.string().min(16).default('dev-only-change-me-jwt-secret'),
+    JWT_ACCESS_TTL: z.string().default('15m'),
+    JWT_REFRESH_TTL_SECONDS: z.coerce.number().int().positive().default(604800),
     OTP_TTL_SECONDS: z.coerce.number().int().positive().default(300),
     PAYMENT_PROVIDERS: z.string().default('stripe'),
     OTP_CHANNELS: z.string().default('email'),
+    /** Fallback PKR rupees per 1 USD when Frankfurter has no fresh rate. */
+    USD_TO_PKR_RATE: z.string().optional(),
 
     FEATURE_RBAC_ADMIN: boolish,
     FEATURE_OAUTH_GOOGLE: boolish,
@@ -57,7 +67,9 @@ export const envSchema = z
       .map((c) => c.trim().toLowerCase())
       .filter(Boolean);
 
-    const requireSecrets = env.NODE_ENV !== 'test';
+    // Local/dev/test can boot without provider secrets (channels log or no-op).
+    // Production still requires secrets for every enabled provider/channel.
+    const requireSecrets = env.NODE_ENV === 'production';
 
     const requireWhen = (
       enabled: boolean,
@@ -119,6 +131,11 @@ export const envSchema = z
         'EASYPAISA_RETURN_URL',
         'Required when easypaisa is enabled',
       );
+      requireWhen(
+        true,
+        'EASYPAISA_POST_URL',
+        'Required when easypaisa is enabled',
+      );
     }
     if (channels.includes('whatsapp')) {
       requireWhen(
@@ -137,9 +154,39 @@ export const envSchema = z
         'Required when whatsapp OTP is enabled',
       );
     }
-    if (channels.includes('email')) {
+    if (channels.includes('email') && env.NODE_ENV === 'production') {
       requireWhen(true, 'RESEND_API_KEY', 'Required when email OTP is enabled');
       requireWhen(true, 'EMAIL_FROM', 'Required when email OTP is enabled');
+    }
+    if (
+      requireSecrets &&
+      googleOAuthEnabled(env.FEATURE_OAUTH_GOOGLE) &&
+      !env.AUTH_GOOGLE_ID?.trim()
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AUTH_GOOGLE_ID'],
+        message: 'Required when Google OAuth is enabled',
+      });
+    }
+
+    const rateInput = env.USD_TO_PKR_RATE?.trim() ?? '';
+    const usdToPkrRate = rateInput ? parseUsdToPkrRate(rateInput) : null;
+    const walletEnabled =
+      payments.includes('jazzcash') || payments.includes('easypaisa');
+    if (rateInput && usdToPkrRate === null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['USD_TO_PKR_RATE'],
+        message: 'USD_TO_PKR_RATE must be a positive number',
+      });
+    } else if (requireSecrets && walletEnabled && usdToPkrRate === null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['USD_TO_PKR_RATE'],
+        message:
+          'USD_TO_PKR_RATE is required when a Pakistan wallet is enabled',
+      });
     }
 
     for (const payment of payments) {

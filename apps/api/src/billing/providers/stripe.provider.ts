@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import Stripe from 'stripe';
 import type { CheckoutRequest, CheckoutResponse } from '@starter/shared';
 import type { Env } from '../../config/env.schema';
+import { checkoutExpiresAt } from '../stock-reservation';
 import type {
   CheckoutContext,
   PaymentProvider,
@@ -27,13 +28,14 @@ export class StripeProvider implements PaymentProvider {
   ): Promise<CheckoutResponse> {
     const successUrl =
       input.successUrl ??
-      `${context.frontendUrl}/?checkout=success&paymentId=${context.paymentId}`;
+      `${context.frontendUrl}/cart?checkout=success&paymentId=${context.paymentId}`;
     const cancelUrl =
       input.cancelUrl ??
-      `${context.frontendUrl}/?checkout=cancelled&paymentId=${context.paymentId}`;
+      `${context.frontendUrl}/cart?checkout=cancelled&paymentId=${context.paymentId}`;
 
     const session = await this.stripe.checkout.sessions.create({
       mode: 'payment',
+      expires_at: checkoutExpiresAt(),
       success_url: successUrl,
       cancel_url: cancelUrl,
       line_items: [
@@ -64,6 +66,26 @@ export class StripeProvider implements PaymentProvider {
       paymentId: context.paymentId,
       providerRef: session.id,
     };
+  }
+
+  async expireCheckout(
+    providerRef: string,
+  ): Promise<'complete' | 'expired' | 'unpaid' | 'unknown'> {
+    if (!providerRef.startsWith('cs_')) return 'expired';
+    try {
+      const session = await this.stripe.checkout.sessions.retrieve(providerRef);
+      if (session.status === 'complete') return 'complete';
+      if (session.status === 'expired') return 'expired';
+      try {
+        await this.stripe.checkout.sessions.expire(providerRef);
+        return 'expired';
+      } catch {
+        // Stripe will not expire a session in its first 30 minutes.
+        return 'unpaid';
+      }
+    } catch {
+      return 'unknown';
+    }
   }
 
   async handleWebhook(

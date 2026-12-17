@@ -3,15 +3,11 @@
 import { useRouter } from 'next/navigation';
 import { signOut } from 'next-auth/react';
 import { Button } from '@/components/ui/button';
-import { getApiUrl } from '@/lib/features';
 
 export function SignOutButton() {
   const router = useRouter();
 
   async function onSignOut() {
-    await fetch(`${getApiUrl()}/auth/logout`, { method: 'POST' }).catch(
-      () => undefined,
-    );
     await fetch('/api/session', { method: 'DELETE' });
     await signOut({ redirect: false }).catch(() => undefined);
     router.push('/signin');

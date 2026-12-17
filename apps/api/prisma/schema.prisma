@@ -12,19 +12,43 @@ enum Role {
   ADMIN
 }
 
+enum CouponType {
+  PERCENT
+  FIXED
+}
+
 model User {
-  id           String         @id @default(cuid())
-  email        String?        @unique
-  phone        String?        @unique
-  name         String?
-  role         Role           @default(USER)
-  passwordHash String?
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
-  customer     Customer?
-  payments     Payment[]
-  oauthAccounts OAuthAccount[]
-  carts        Cart[]
+  id                String         @id @default(cuid())
+  email             String?        @unique
+  phone             String?        @unique
+  name              String?
+  role              Role           @default(USER)
+  passwordHash      String?
+  twoFactorEnabled  Boolean        @default(false)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  customer          Customer?
+  payments          Payment[]
+  oauthAccounts     OAuthAccount[]
+  carts             Cart[]
+  refreshTokens     RefreshToken[]
+}
+
+model RefreshToken {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  familyId   String
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  replacedBy String?
+  userAgent  String?
+  lastUsedAt DateTime  @default(now())
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+  @@index([familyId])
 }
 
 model OAuthAccount {
@@ -99,14 +123,39 @@ model Subscription {
   @@index([userId])
 }
 
-model Cart {
+model Product {
+  id         String   @id @default(cuid())
+  key        String   @unique
+  name       String
+  unitAmount Int
+  currency   String
+  stock      Int
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+model Coupon {
   id        String     @id @default(cuid())
-  userId    String?
-  user      User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  sessionId String?
+  code      String     @unique
+  type      CouponType
+  amount    Int
+  currency  String?
+  minSpend  Int        @default(0)
+  active    Boolean    @default(true)
+  expiresAt DateTime?
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
-  items     CartItem[]
+}
+
+model Cart {
+  id         String     @id @default(cuid())
+  userId     String?
+  user       User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId  String?
+  couponCode String?
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+  items      CartItem[]
 
   @@index([userId])
   @@index([sessionId])

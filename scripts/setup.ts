@@ -104,6 +104,11 @@ function formatEnv(values: Record<string, string>): string {
       ],
     },
     {
+      title:
+        'Fallback PKR per 1 USD when Frankfurter has no fresh USD/PKR rate. Required in production when a PK wallet is enabled',
+      keys: ['USD_TO_PKR_RATE'],
+    },
+    {
       title: 'JazzCash',
       keys: [
         'JAZZCASH_MERCHANT_ID',
@@ -131,7 +136,8 @@ function formatEnv(values: Record<string, string>): string {
       ],
     },
     {
-      title: 'Email (Resend)',
+      title:
+        'Email (Resend) — optional in development (OTP logged). Dashboard keys: re_test_ for test mode',
       keys: ['RESEND_API_KEY', 'EMAIL_FROM'],
     },
   ];
@@ -378,9 +384,7 @@ async function main() {
           values.EASYPAISA_RETURN_URL ||
             'http://localhost:3001/billing/callbacks/easypaisa',
         )) || 'http://localhost:3001/billing/callbacks/easypaisa';
-      values.EASYPAISA_POST_URL =
-        values.EASYPAISA_POST_URL ||
-        'https://easypay.easypaisa.com.pk/easypay/Index.jsf';
+      values.EASYPAISA_POST_URL = values.EASYPAISA_POST_URL ?? '';
     }
 
     if (otpChannels.includes('whatsapp')) {
@@ -440,9 +444,7 @@ async function main() {
       values.EASYPAISA_RETURN_URL =
         values.EASYPAISA_RETURN_URL ||
         'http://localhost:3001/billing/callbacks/easypaisa';
-      values.EASYPAISA_POST_URL =
-        values.EASYPAISA_POST_URL ||
-        'https://easypay.easypaisa.com.pk/easypay/Index.jsf';
+      values.EASYPAISA_POST_URL = values.EASYPAISA_POST_URL ?? '';
     }
     if (otpChannels.includes('whatsapp')) {
       values.TWILIO_ACCOUNT_SID = values.TWILIO_ACCOUNT_SID || 'ACplaceholder';
@@ -497,6 +499,7 @@ async function main() {
     STRIPE_SECRET_KEY: 'sk_test_...',
     STRIPE_WEBHOOK_SECRET: 'whsec_...',
     STRIPE_PUBLISHABLE_KEY: 'pk_test_...',
+    USD_TO_PKR_RATE: '280',
     JAZZCASH_MERCHANT_ID: '',
     JAZZCASH_PASSWORD: '',
     JAZZCASH_INTEGRITY_SALT: '',
@@ -506,7 +509,7 @@ async function main() {
     EASYPAISA_STORE_ID: '',
     EASYPAISA_HASH_KEY: '',
     EASYPAISA_RETURN_URL: 'http://localhost:3001/billing/callbacks/easypaisa',
-    EASYPAISA_POST_URL: 'https://easypay.easypaisa.com.pk/easypay/Index.jsf',
+    EASYPAISA_POST_URL: '',
     TWILIO_ACCOUNT_SID: '',
     TWILIO_AUTH_TOKEN: '',
     TWILIO_WHATSAPP_FROM: 'whatsapp:+14155238886',

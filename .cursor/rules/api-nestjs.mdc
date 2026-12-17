@@ -9,6 +9,7 @@ alwaysApply: false
 - Listen on `PORT` (default 3001). Routes have **no** global `/api` prefix.
 - Use `@starter/shared` types for cross-app DTOs.
 - Config: extend `env.schema.ts` (Zod) + `@nestjs/config`; do not read `process.env` ad hoc in controllers.
+- Env secrets for enabled payments/OTP are required only when `NODE_ENV=production`. Dev/test may omit them (email OTP logs the code when Resend is unset).
 - Prisma: import `PrismaClient` from `../generated/prisma/client`; wire via `PrismaPg` adapter in `PrismaService` only.
 - New features: module → controller → service pattern; colocate `*.spec.ts` with mocks (see `health.controller.spec.ts`).
 - CORS: respect `FRONTEND_URL` in `main.ts` when adding origins.

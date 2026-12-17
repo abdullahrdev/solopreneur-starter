@@ -14,7 +14,8 @@
     "prisma:generate": "nx run api:prisma-generate",
     "prisma:migrate": "nx run api:prisma-migrate",
     "prisma:seed": "nx run api:prisma-seed",
-    "configure": "tsx scripts/setup.ts"
+    "configure": "tsx scripts/setup.ts",
+    "stripe:listen": "node scripts/stripe-listen.cjs"
   },
   "lint-staged": {
     "{apps,libs}/**/*.{ts,tsx}": [
