@@ -33,6 +33,7 @@ describe('AuthService', () => {
     },
     oAuthAccount: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
       create: jest.fn(),
     },
     $transaction: jest.fn(),
@@ -87,6 +88,7 @@ describe('AuthService', () => {
     prisma.$transaction.mockImplementation(
       async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma),
     );
+    prisma.oAuthAccount.findFirst.mockResolvedValue(null);
     service = new AuthService(
       prisma as never,
       jwt as unknown as JwtService,
@@ -457,6 +459,39 @@ describe('AuthService', () => {
 
       const result = await service.updateTwoFactor('user-1', true);
       expect(result.twoFactorEnabled).toBe(true);
+    });
+  });
+
+  describe('me', () => {
+    it('reports a Google-only account with no password', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        ...baseUser,
+        oauthAccounts: [{ provider: 'google' }],
+      });
+
+      await expect(service.me('user-1')).resolves.toMatchObject({
+        hasGoogle: true,
+        hasPassword: false,
+        twoFactorEnabled: false,
+      });
+    });
+
+    it('keeps Google linked after a password is set', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        ...baseUser,
+        oauthAccounts: [{ provider: 'google' }],
+      });
+      prisma.user.update.mockImplementation(async ({ data }) => ({
+        ...baseUser,
+        passwordHash: data.passwordHash,
+      }));
+      prisma.oAuthAccount.findFirst.mockResolvedValue({ id: 'oauth-1' });
+
+      const result = await service.setPassword('user-1', 'Abcdef1!');
+      expect(result).toMatchObject({
+        hasPassword: true,
+        hasGoogle: true,
+      });
     });
   });
 

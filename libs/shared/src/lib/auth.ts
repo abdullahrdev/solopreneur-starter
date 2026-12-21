@@ -39,6 +39,7 @@ export interface AuthUser {
   role: UserRole;
   hasPassword: boolean;
   twoFactorEnabled: boolean;
+  hasGoogle: boolean;
 }
 
 export interface AuthTokenResponse {

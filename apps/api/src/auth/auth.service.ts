@@ -37,6 +37,7 @@ type DbUser = {
   role: string;
   passwordHash: string | null;
   twoFactorEnabled: boolean;
+  oauthAccounts?: { provider: string }[];
 };
 
 @Injectable()
@@ -313,7 +314,7 @@ export class AuthService {
       where: { id: userId },
       data: { passwordHash },
     });
-    return this.toAuthUser(updated);
+    return await this.toAuthUser(updated);
   }
 
   async changePassword(
@@ -338,7 +339,7 @@ export class AuthService {
       data: { passwordHash },
     });
     await this.refreshTokens.revokeAllForUser(userId);
-    return this.toAuthUser(updated);
+    return await this.toAuthUser(updated);
   }
 
   async changePasswordWithOtp(
@@ -361,7 +362,7 @@ export class AuthService {
       data: { passwordHash },
     });
     await this.refreshTokens.revokeAllForUser(payload.sub);
-    return this.toAuthUser(updated);
+    return await this.toAuthUser(updated);
   }
 
   async resetPassword(
@@ -401,12 +402,12 @@ export class AuthService {
       where: { id: userId },
       data: { twoFactorEnabled: enabled },
     });
-    return this.toAuthUser(updated);
+    return await this.toAuthUser(updated);
   }
 
   async me(userId: string): Promise<AuthUser> {
     const user = await this.requireUser(userId);
-    return this.toAuthUser(user);
+    return await this.toAuthUser(user);
   }
 
   async refresh(
@@ -422,7 +423,7 @@ export class AuthService {
       accessToken: pair.accessToken,
       refreshToken: pair.refreshToken,
       tokenType: 'Bearer',
-      user: this.toAuthUser(user),
+      user: await this.toAuthUser(user),
     };
   }
 
@@ -581,7 +582,7 @@ export class AuthService {
       accessToken: pair.accessToken,
       refreshToken: pair.refreshToken,
       tokenType: 'Bearer',
-      user: this.toAuthUser(user),
+      user: await this.toAuthUser(user),
     };
   }
 
@@ -593,7 +594,10 @@ export class AuthService {
   }
 
   private async requireUser(userId: string): Promise<DbUser> {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { oauthAccounts: { select: { provider: true } } },
+    });
     if (!user) {
       throw new UnauthorizedException('User not found');
     }
@@ -631,7 +635,7 @@ export class AuthService {
     );
   }
 
-  private toAuthUser(user: {
+  private async toAuthUser(user: {
     id: string;
     email: string | null;
     phone: string | null;
@@ -639,7 +643,18 @@ export class AuthService {
     role: string;
     passwordHash?: string | null;
     twoFactorEnabled?: boolean;
-  }): AuthUser {
+    oauthAccounts?: { provider: string }[];
+  }): Promise<AuthUser> {
+    const hasGoogle =
+      user.oauthAccounts !== undefined
+        ? user.oauthAccounts.some((account) => account.provider === 'google')
+        : Boolean(
+            await this.prisma.oAuthAccount.findFirst({
+              where: { userId: user.id, provider: 'google' },
+              select: { id: true },
+            }),
+          );
+
     return {
       id: user.id,
       email: user.email,
@@ -648,6 +663,7 @@ export class AuthService {
       role: user.role as UserRole,
       hasPassword: Boolean(user.passwordHash),
       twoFactorEnabled: Boolean(user.twoFactorEnabled),
+      hasGoogle,
     };
   }
 }
