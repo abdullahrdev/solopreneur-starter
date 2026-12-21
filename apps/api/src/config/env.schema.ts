@@ -3,6 +3,11 @@ import { parseUsdToPkrRate } from '@starter/shared';
 
 const boolish = z.string().optional();
 
+function googleOAuthEnabled(value: string | undefined) {
+  if (!value?.trim()) return false;
+  return !['0', 'false', 'off', 'no'].includes(value.trim().toLowerCase());
+}
+
 export const envSchema = z
   .object({
     NODE_ENV: z
@@ -152,6 +157,17 @@ export const envSchema = z
     if (channels.includes('email') && env.NODE_ENV === 'production') {
       requireWhen(true, 'RESEND_API_KEY', 'Required when email OTP is enabled');
       requireWhen(true, 'EMAIL_FROM', 'Required when email OTP is enabled');
+    }
+    if (
+      requireSecrets &&
+      googleOAuthEnabled(env.FEATURE_OAUTH_GOOGLE) &&
+      !env.AUTH_GOOGLE_ID?.trim()
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AUTH_GOOGLE_ID'],
+        message: 'Required when Google OAuth is enabled',
+      });
     }
 
     const rateInput = env.USD_TO_PKR_RATE?.trim() ?? '';

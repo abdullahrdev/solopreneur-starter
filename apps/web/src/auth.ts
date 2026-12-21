@@ -39,13 +39,20 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   },
   callbacks: {
     async jwt({ token, account, profile }) {
-      if (account && profile) {
+      if (account) {
         token.oauthProvider = account.provider;
         token.oauthAccountId = account.providerAccountId;
         token.oauthEmail =
-          (profile as { email?: string }).email ?? token.email ?? null;
+          (profile as { email?: string } | undefined)?.email ??
+          token.email ??
+          null;
         token.oauthName =
-          (profile as { name?: string }).name ?? token.name ?? null;
+          (profile as { name?: string } | undefined)?.name ??
+          token.name ??
+          null;
+        if (account.provider === 'google' && account.id_token) {
+          token.idToken = account.id_token;
+        }
       }
       return token;
     },

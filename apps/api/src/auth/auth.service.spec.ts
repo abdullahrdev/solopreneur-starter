@@ -1,5 +1,7 @@
 import {
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -11,6 +13,10 @@ jest.mock('./jwt.service', () => ({
 
 jest.mock('./refresh-token.service', () => ({
   RefreshTokenService: class RefreshTokenService {},
+}));
+
+jest.mock('./google-id-token.verifier', () => ({
+  GoogleIdTokenVerifier: class GoogleIdTokenVerifier {},
 }));
 
 import { AuthService } from './auth.service';
@@ -27,8 +33,10 @@ describe('AuthService', () => {
     },
     oAuthAccount: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
       create: jest.fn(),
     },
+    $transaction: jest.fn(),
   };
 
   const jwt = {
@@ -52,6 +60,14 @@ describe('AuthService', () => {
     revokeSessionForUser: jest.fn(),
   };
 
+  const config = {
+    get: jest.fn(),
+  };
+
+  const googleTokens = {
+    verify: jest.fn(),
+  };
+
   let service: AuthService;
 
   const baseUser = {
@@ -66,11 +82,20 @@ describe('AuthService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    config.get.mockImplementation((key: string) =>
+      key === 'FEATURE_OAUTH_GOOGLE' ? 'true' : undefined,
+    );
+    prisma.$transaction.mockImplementation(
+      async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma),
+    );
+    prisma.oAuthAccount.findFirst.mockResolvedValue(null);
     service = new AuthService(
       prisma as never,
       jwt as unknown as JwtService,
       otp as unknown as OtpService,
       refreshTokens as unknown as RefreshTokenService,
+      config as never,
+      googleTokens as never,
     );
     refreshTokens.issueTokenPair.mockResolvedValue({
       accessToken: 'access-token',
@@ -434,6 +459,210 @@ describe('AuthService', () => {
 
       const result = await service.updateTwoFactor('user-1', true);
       expect(result.twoFactorEnabled).toBe(true);
+    });
+  });
+
+  describe('me', () => {
+    it('reports a Google-only account with no password', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        ...baseUser,
+        oauthAccounts: [{ provider: 'google' }],
+      });
+
+      await expect(service.me('user-1')).resolves.toMatchObject({
+        hasGoogle: true,
+        hasPassword: false,
+        twoFactorEnabled: false,
+      });
+    });
+
+    it('keeps Google linked after a password is set', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        ...baseUser,
+        oauthAccounts: [{ provider: 'google' }],
+      });
+      prisma.user.update.mockImplementation(async ({ data }) => ({
+        ...baseUser,
+        passwordHash: data.passwordHash,
+      }));
+      prisma.oAuthAccount.findFirst.mockResolvedValue({ id: 'oauth-1' });
+
+      const result = await service.setPassword('user-1', 'Abcdef1!');
+      expect(result).toMatchObject({
+        hasPassword: true,
+        hasGoogle: true,
+      });
+    });
+  });
+
+  describe('exchangeOAuth google', () => {
+    const identity = {
+      sub: 'google-sub-1',
+      email: 'person@example.com',
+      name: 'Person',
+    };
+
+    function createdUser() {
+      return {
+        ...baseUser,
+        id: 'user-new',
+        email: identity.email,
+        name: identity.name,
+      };
+    }
+
+    it('creates a user from the verified token and ignores browser identity', async () => {
+      googleTokens.verify.mockResolvedValue(identity);
+      prisma.oAuthAccount.findUnique.mockResolvedValue(null);
+      prisma.user.findUnique.mockResolvedValue(null);
+      prisma.user.create.mockResolvedValue(createdUser());
+
+      const result = await service.exchangeOAuth({
+        provider: 'google',
+        idToken: 'valid-token',
+        email: 'attacker@evil.com',
+        providerAccountId: 'forged-sub',
+        name: 'Attacker',
+      });
+
+      expect(googleTokens.verify).toHaveBeenCalledWith('valid-token');
+      expect(prisma.user.create).toHaveBeenCalledWith({
+        data: {
+          email: identity.email,
+          name: identity.name,
+          role: 'USER',
+        },
+      });
+      expect(prisma.oAuthAccount.create).toHaveBeenCalledWith({
+        data: {
+          provider: 'google',
+          providerAccountId: identity.sub,
+          userId: 'user-new',
+        },
+      });
+      expect(result).toMatchObject({
+        accessToken: 'access-token',
+        refreshToken: 'refresh-token',
+      });
+    });
+
+    it('signs in a returning Google user without creating another account', async () => {
+      googleTokens.verify.mockResolvedValue(identity);
+      prisma.oAuthAccount.findUnique.mockResolvedValue({ user: baseUser });
+
+      const result = await service.exchangeOAuth({
+        provider: 'google',
+        idToken: 'valid-token',
+      });
+
+      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(prisma.oAuthAccount.create).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ accessToken: 'access-token' });
+    });
+
+    it('rejects a Google email that already belongs to an unlinked account', async () => {
+      googleTokens.verify.mockResolvedValue(identity);
+      prisma.oAuthAccount.findUnique.mockResolvedValue(null);
+      prisma.user.findUnique.mockResolvedValue({
+        ...baseUser,
+        email: identity.email,
+      });
+
+      await expect(
+        service.exchangeOAuth({
+          provider: 'google',
+          idToken: 'valid-token',
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(prisma.oAuthAccount.create).not.toHaveBeenCalled();
+      expect(refreshTokens.issueTokenPair).not.toHaveBeenCalled();
+    });
+
+    it('does not create a user when token verification fails', async () => {
+      googleTokens.verify.mockRejectedValue(
+        new UnauthorizedException('Invalid Google token'),
+      );
+
+      await expect(
+        service.exchangeOAuth({
+          provider: 'google',
+          idToken: 'bad-token',
+          email: 'attacker@evil.com',
+          providerAccountId: 'forged-sub',
+        }),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(prisma.oAuthAccount.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a Google exchange when the feature flag is off', async () => {
+      config.get.mockImplementation((key: string) =>
+        key === 'FEATURE_OAUTH_GOOGLE' ? 'false' : undefined,
+      );
+
+      await expect(
+        service.exchangeOAuth({
+          provider: 'google',
+          idToken: 'valid-token',
+          email: 'attacker@evil.com',
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(googleTokens.verify).not.toHaveBeenCalled();
+      expect(prisma.user.create).not.toHaveBeenCalled();
+    });
+
+    it('requires an MFA challenge for a returning Google user with 2FA', async () => {
+      googleTokens.verify.mockResolvedValue(identity);
+      prisma.oAuthAccount.findUnique.mockResolvedValue({
+        user: { ...baseUser, twoFactorEnabled: true },
+      });
+      otp.requestOtp.mockResolvedValue({
+        challengeId: 'chal-1',
+        channel: 'email',
+        purpose: 'mfa',
+        expiresAt: new Date().toISOString(),
+      });
+      jwt.sign.mockResolvedValue('mfa-token');
+
+      const result = await service.exchangeOAuth({
+        provider: 'google',
+        idToken: 'valid-token',
+      });
+
+      expect(result).toEqual({
+        mfaRequired: true,
+        mfaToken: 'mfa-token',
+        challengeId: 'chal-1',
+        channel: 'email',
+      });
+      expect(refreshTokens.issueTokenPair).not.toHaveBeenCalled();
+    });
+
+    it('rejects a Google exchange that has no id token', async () => {
+      await expect(
+        service.exchangeOAuth({
+          provider: 'google',
+          email: 'attacker@evil.com',
+          providerAccountId: 'forged-sub',
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(googleTokens.verify).not.toHaveBeenCalled();
+      expect(prisma.user.create).not.toHaveBeenCalled();
+    });
+
+    it('does not verify Google tokens for the Apple scaffold', async () => {
+      prisma.oAuthAccount.findUnique.mockResolvedValue({ user: baseUser });
+
+      await service.exchangeOAuth({
+        provider: 'apple',
+        providerAccountId: 'apple-sub',
+        email: 'other@example.com',
+      });
+
+      expect(googleTokens.verify).not.toHaveBeenCalled();
+      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(refreshTokens.issueTokenPair).toHaveBeenCalled();
     });
   });
 });

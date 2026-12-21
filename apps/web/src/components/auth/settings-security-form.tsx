@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import type { AuthUser, OtpChannelId } from '@starter/shared';
 import { validatePassword } from '@starter/shared';
 import { PasswordRules } from '@/components/auth/password-rules';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -34,8 +35,10 @@ export function SettingsSecurityForm() {
   const [loading, setLoading] = useState(false);
 
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
 
   const [forgotMode, setForgotMode] = useState(false);
   const [channel, setChannel] = useState<OtpChannelId>(channels[0] ?? 'email');
@@ -44,6 +47,7 @@ export function SettingsSecurityForm() {
   const [code, setCode] = useState('');
   const [passwordChangeToken, setPasswordChangeToken] = useState('');
   const [otpNewPassword, setOtpNewPassword] = useState('');
+  const [confirmOtpNewPassword, setConfirmOtpNewPassword] = useState('');
 
   const load = useCallback(async () => {
     setError(null);
@@ -104,6 +108,9 @@ export function SettingsSecurityForm() {
     setError(null);
     setMessage(null);
     try {
+      if (password !== confirmPassword) {
+        throw new Error('Passwords do not match');
+      }
       const check = validatePassword(password);
       if (!check.ok) throw new Error(check.message);
       const updated = await api('/auth/password/set', {
@@ -112,6 +119,7 @@ export function SettingsSecurityForm() {
       });
       setUser(updated);
       setPassword('');
+      setConfirmPassword('');
       setMessage('Password set');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed');
@@ -125,6 +133,9 @@ export function SettingsSecurityForm() {
     setError(null);
     setMessage(null);
     try {
+      if (newPassword !== confirmNewPassword) {
+        throw new Error('Passwords do not match');
+      }
       const check = validatePassword(newPassword);
       if (!check.ok) throw new Error(check.message);
       await api('/auth/password/change', {
@@ -133,6 +144,7 @@ export function SettingsSecurityForm() {
       });
       setCurrentPassword('');
       setNewPassword('');
+      setConfirmNewPassword('');
       await clearSessionAndSignIn(router);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed');
@@ -195,6 +207,9 @@ export function SettingsSecurityForm() {
     setError(null);
     setMessage(null);
     try {
+      if (otpNewPassword !== confirmOtpNewPassword) {
+        throw new Error('Passwords do not match');
+      }
       const check = validatePassword(otpNewPassword);
       if (!check.ok) throw new Error(check.message);
       const res = await fetch(`${apiUrl}/auth/password/change-with-otp`, {
@@ -216,6 +231,7 @@ export function SettingsSecurityForm() {
       setCode('');
       setPasswordChangeToken('');
       setOtpNewPassword('');
+      setConfirmOtpNewPassword('');
       await clearSessionAndSignIn(router);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Change failed');
@@ -252,10 +268,37 @@ export function SettingsSecurityForm() {
 
   return (
     <div className="space-y-8">
+      <section className="space-y-3">
+        <h2 className="text-lg font-medium">Sign-in methods</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          {user.hasGoogle ? (
+            <Badge variant="secondary">Google connected</Badge>
+          ) : (
+            <Badge variant="outline">Google not connected</Badge>
+          )}
+          {user.hasPassword ? (
+            <Badge variant="secondary">Password set</Badge>
+          ) : (
+            <Badge variant="outline">No password</Badge>
+          )}
+        </div>
+        {user.hasGoogle && !user.hasPassword ? (
+          <p className="text-sm text-muted-foreground">
+            This account signs in with Google. Add a password to also sign in
+            with email.
+          </p>
+        ) : null}
+      </section>
+
       <section className="space-y-4">
         <h2 className="text-lg font-medium">Password</h2>
         {!user.hasPassword ? (
           <div className="space-y-3">
+            {user.hasGoogle ? (
+              <p className="text-sm text-muted-foreground">
+                Add a password if you also want to sign in without Google.
+              </p>
+            ) : null}
             <div className="space-y-2">
               <Label>New password</Label>
               <Input
@@ -265,8 +308,19 @@ export function SettingsSecurityForm() {
               />
               <PasswordRules password={password} />
             </div>
-            <Button onClick={handleSetPassword} disabled={loading || !password}>
-              Set password
+            <div className="space-y-2">
+              <Label>Confirm password</Label>
+              <Input
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+              />
+            </div>
+            <Button
+              onClick={handleSetPassword}
+              disabled={loading || !password || !confirmPassword}
+            >
+              {user.hasGoogle ? 'Add password' : 'Set password'}
             </Button>
           </div>
         ) : !forgotMode ? (
@@ -288,10 +342,23 @@ export function SettingsSecurityForm() {
               />
               <PasswordRules password={newPassword} />
             </div>
+            <div className="space-y-2">
+              <Label>Confirm password</Label>
+              <Input
+                type="password"
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+              />
+            </div>
             <div className="flex flex-wrap gap-2">
               <Button
                 onClick={handleChangePassword}
-                disabled={loading || !currentPassword || !newPassword}
+                disabled={
+                  loading ||
+                  !currentPassword ||
+                  !newPassword ||
+                  !confirmNewPassword
+                }
               >
                 Change password
               </Button>
@@ -366,9 +433,17 @@ export function SettingsSecurityForm() {
                   onChange={(e) => setOtpNewPassword(e.target.value)}
                 />
                 <PasswordRules password={otpNewPassword} />
+                <Label>Confirm password</Label>
+                <Input
+                  type="password"
+                  value={confirmOtpNewPassword}
+                  onChange={(e) => setConfirmOtpNewPassword(e.target.value)}
+                />
                 <Button
                   onClick={submitOtpPasswordChange}
-                  disabled={loading || !otpNewPassword}
+                  disabled={
+                    loading || !otpNewPassword || !confirmOtpNewPassword
+                  }
                 >
                   Save new password
                 </Button>
@@ -382,6 +457,8 @@ export function SettingsSecurityForm() {
                 setChallengeId('');
                 setCode('');
                 setPasswordChangeToken('');
+                setOtpNewPassword('');
+                setConfirmOtpNewPassword('');
               }}
             >
               Cancel
@@ -395,6 +472,7 @@ export function SettingsSecurityForm() {
         <p className="text-sm text-muted-foreground">
           When enabled, password sign-in also requires an OTP. OTP-alone sign-in
           is blocked.
+          {user.hasGoogle ? ' Google sign-in will also ask for the OTP.' : null}
         </p>
         <p className="text-sm">
           Status: {user.twoFactorEnabled ? 'On' : 'Off'}
@@ -408,7 +486,9 @@ export function SettingsSecurityForm() {
         </Button>
         {!user.hasPassword && (
           <p className="text-xs text-muted-foreground">
-            Set a password before enabling 2FA.
+            {user.hasGoogle
+              ? 'Add a password before enabling 2FA.'
+              : 'Set a password before enabling 2FA.'}
           </p>
         )}
       </section>
