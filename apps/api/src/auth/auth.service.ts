@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -414,6 +415,71 @@ export class AuthService {
     return this.toAuthUser(user);
   }
 
+  async requestEmailChange(
+    userId: string,
+    email: string,
+  ): Promise<OtpRequestResponse> {
+    const user = await this.requireUser(userId);
+    const normalized = this.normalizeEmail(email);
+
+    if (user.email === normalized) {
+      throw new BadRequestException('Email is already set on this account');
+    }
+
+    await this.assertEmailAvailable(normalized, userId);
+    return this.otp.requestEmailChangeOtp(userId, normalized);
+  }
+
+  async verifyEmailChange(
+    userId: string,
+    challengeId: string,
+    code: string,
+  ): Promise<AuthUser> {
+    await this.requireUser(userId);
+    const { destination } = await this.otp.verifyEmailChangeChallenge(
+      userId,
+      challengeId,
+      code,
+    );
+
+    await this.assertEmailAvailable(destination, userId);
+
+    try {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        const consumed = await tx.otpChallenge.updateMany({
+          where: {
+            id: challengeId,
+            userId,
+            purpose: 'email_change',
+            channel: 'email',
+            consumedAt: null,
+            expiresAt: { gt: new Date() },
+          },
+          data: {
+            consumedAt: new Date(),
+            attempts: { increment: 1 },
+          },
+        });
+
+        if (consumed.count !== 1) {
+          throw new UnauthorizedException('Invalid or expired code');
+        }
+
+        return tx.user.update({
+          where: { id: userId },
+          data: { email: destination },
+        });
+      });
+
+      return this.toAuthUser(updated);
+    } catch (error) {
+      if (isUniqueConflict(error)) {
+        throw new ConflictException('That email is already in use');
+      }
+      throw error;
+    }
+  }
+
   async refresh(
     refreshToken: string,
     userAgent?: string | null,
@@ -493,6 +559,24 @@ export class AuthService {
     return user;
   }
 
+  private normalizeEmail(email: string): string {
+    const trimmed = email?.trim() ?? '';
+    if (!trimmed) {
+      throw new BadRequestException('email is required');
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      throw new BadRequestException('Invalid email');
+    }
+    return trimmed.toLowerCase();
+  }
+
+  private async assertEmailAvailable(email: string, userId: string) {
+    const owner = await this.prisma.user.findUnique({ where: { email } });
+    if (owner && owner.id !== userId) {
+      throw new ConflictException('That email is already in use');
+    }
+  }
+
   private async findUserByDestination(
     destination: string,
   ): Promise<DbUser | null> {
@@ -543,4 +627,13 @@ export class AuthService {
       twoFactorEnabled: Boolean(user.twoFactorEnabled),
     };
   }
+}
+
+function isUniqueConflict(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: string }).code === 'P2002'
+  );
 }

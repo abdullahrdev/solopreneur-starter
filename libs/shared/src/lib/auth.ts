@@ -6,7 +6,8 @@ export type OtpPurpose =
   | 'signin'
   | 'forgot_password'
   | 'mfa'
-  | 'password_change';
+  | 'password_change'
+  | 'email_change';
 export type UserRole = 'USER' | 'ADMIN';
 export type OAuthProviderId = 'google' | 'apple';
 
@@ -29,6 +30,15 @@ export interface OtpVerifyPayload {
   mfaToken?: string;
   /** When purpose is signup, optionally set the account password after email/phone verification. */
   password?: string;
+}
+
+export interface EmailChangeRequestPayload {
+  email: string;
+}
+
+export interface EmailChangeVerifyPayload {
+  challengeId: string;
+  code: string;
 }
 
 export interface AuthUser {
@@ -139,6 +149,7 @@ export const OTP_PURPOSES: OtpPurpose[] = [
   'forgot_password',
   'mfa',
   'password_change',
+  'email_change',
 ];
 export const OAUTH_PROVIDER_IDS: OAuthProviderId[] = ['google', 'apple'];
 

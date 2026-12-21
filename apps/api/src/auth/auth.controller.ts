@@ -13,6 +13,8 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import type {
+  EmailChangeRequestPayload,
+  EmailChangeVerifyPayload,
   OAuthExchangePayload,
   OtpRequestPayload,
   OtpVerifyPayload,
@@ -38,6 +40,13 @@ import {
 function userAgentFrom(req: Request): string | undefined {
   const header = req.headers['user-agent'];
   return Array.isArray(header) ? header[0] : header;
+}
+
+function requireNonEmptyString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new BadRequestException(`${field} is required`);
+  }
+  return value;
 }
 
 @Controller('auth')
@@ -166,6 +175,27 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   me(@Req() req: AuthenticatedRequest) {
     return this.auth.me(req.user.sub);
+  }
+
+  @Post('me/email/request')
+  @UseGuards(JwtAuthGuard)
+  requestEmailChange(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: EmailChangeRequestPayload,
+  ) {
+    const email = requireNonEmptyString(body?.email, 'email');
+    return this.auth.requestEmailChange(req.user.sub, email);
+  }
+
+  @Post('me/email/verify')
+  @UseGuards(JwtAuthGuard)
+  verifyEmailChange(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: EmailChangeVerifyPayload,
+  ) {
+    const challengeId = requireNonEmptyString(body?.challengeId, 'challengeId');
+    const code = requireNonEmptyString(body?.code, 'code');
+    return this.auth.verifyEmailChange(req.user.sub, challengeId, code);
   }
 
   @Get('sessions')
