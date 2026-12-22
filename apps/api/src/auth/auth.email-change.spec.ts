@@ -25,6 +25,10 @@ jest.mock('./refresh-token.service', () => ({
   RefreshTokenService: class RefreshTokenService {},
 }));
 
+jest.mock('./google-id-token.verifier', () => ({
+  GoogleIdTokenVerifier: class GoogleIdTokenVerifier {},
+}));
+
 type UserRow = {
   id: string;
   email: string | null;
@@ -124,6 +128,9 @@ describe('Email change integration', () => {
         },
       ),
       create: jest.fn(),
+    },
+    oAuthAccount: {
+      findFirst: jest.fn(),
     },
     otpChallenge: {
       create: jest.fn(
@@ -250,6 +257,10 @@ describe('Email change integration', () => {
     issueTokenPair: jest.fn(),
   };
 
+  const googleTokens = {
+    verify: jest.fn(),
+  };
+
   let otp: OtpService;
   let auth: AuthService;
   let controller: AuthController;
@@ -285,6 +296,7 @@ describe('Email change integration', () => {
     users.set(user1.id, { ...user1 });
     users.set(user2.id, { ...user2 });
     jest.clearAllMocks();
+    prisma.oAuthAccount.findFirst.mockResolvedValue(null);
 
     email.send.mockImplementation(
       async (_destination: string, code: string) => {
@@ -303,6 +315,8 @@ describe('Email change integration', () => {
       jwt as unknown as JwtService,
       otp,
       refreshTokens as unknown as RefreshTokenService,
+      config as unknown as ConfigService<Env, true>,
+      googleTokens as never,
     );
     controller = new AuthController(auth);
     guard = new JwtAuthGuard(jwt as unknown as JwtService);

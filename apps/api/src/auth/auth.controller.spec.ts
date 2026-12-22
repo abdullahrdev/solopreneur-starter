@@ -7,6 +7,10 @@ jest.mock('./jwt.service', () => ({
   JwtService: class JwtService {},
 }));
 
+jest.mock('./google-id-token.verifier', () => ({
+  GoogleIdTokenVerifier: class GoogleIdTokenVerifier {},
+}));
+
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import {
