@@ -145,6 +145,29 @@ describe('envSchema', () => {
     expect(env.USD_TO_PKR_RATE).toBeUndefined();
   });
 
+  it('requires AUTH_GOOGLE_ID in production when Google OAuth is enabled', () => {
+    expect(() =>
+      parseEnv({
+        ...base,
+        NODE_ENV: 'production',
+        PAYMENT_PROVIDERS: '',
+        OTP_CHANNELS: '',
+        FEATURE_OAUTH_GOOGLE: 'true',
+      }),
+    ).toThrow(/AUTH_GOOGLE_ID/);
+  });
+
+  it('allows Google OAuth without a client id in development', () => {
+    const env = parseEnv({
+      ...base,
+      PAYMENT_PROVIDERS: '',
+      OTP_CHANNELS: '',
+      FEATURE_OAUTH_GOOGLE: 'true',
+    });
+    expect(env.FEATURE_OAUTH_GOOGLE).toBe('true');
+    expect(env.AUTH_GOOGLE_ID).toBeUndefined();
+  });
+
   it('rejects unknown payment providers', () => {
     expect(() =>
       parseEnv({

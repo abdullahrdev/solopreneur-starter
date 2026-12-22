@@ -4,6 +4,7 @@ import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from './guards/optional-jwt.guard';
 import { RolesGuard } from './guards/roles.guard';
+import { GoogleIdTokenVerifier } from './google-id-token.verifier';
 import { JwtService } from './jwt.service';
 import { EmailOtpChannel } from './otp/channels/email.channel';
 import { TwilioWhatsAppOtpChannel } from './otp/channels/twilio-whatsapp.channel';
@@ -14,6 +15,7 @@ import { RefreshTokenService } from './refresh-token.service';
   controllers: [AuthController],
   providers: [
     AuthService,
+    GoogleIdTokenVerifier,
     OtpService,
     JwtService,
     RefreshTokenService,

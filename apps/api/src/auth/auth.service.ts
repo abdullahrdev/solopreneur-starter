@@ -1,9 +1,11 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { compare, hash } from 'bcryptjs';
 import type {
   AuthTokenResponse,
@@ -13,12 +15,16 @@ import type {
   OtpPurpose,
   OtpRequestResponse,
   PasswordChangeTokenResponse,
+  PasswordLoginMfaResponse,
   PasswordLoginResponse,
   UserRole,
   UserSessionListResponse,
 } from '@starter/shared';
 import { validatePassword } from '@starter/shared';
+import type { Env } from '../config/env.schema';
+import { resolveFeatureFlags } from '../config/features';
 import { PrismaService } from '../prisma/prisma.service';
+import { GoogleIdTokenVerifier } from './google-id-token.verifier';
 import { JwtService } from './jwt.service';
 import { OtpService } from './otp/otp.service';
 import { RefreshTokenService } from './refresh-token.service';
@@ -31,6 +37,7 @@ type DbUser = {
   role: string;
   passwordHash: string | null;
   twoFactorEnabled: boolean;
+  oauthAccounts?: { provider: string }[];
 };
 
 @Injectable()
@@ -40,6 +47,8 @@ export class AuthService {
     private readonly jwt: JwtService,
     private readonly otp: OtpService,
     private readonly refreshTokens: RefreshTokenService,
+    private readonly config: ConfigService<Env, true>,
+    private readonly googleTokens: GoogleIdTokenVerifier,
   ) {}
 
   listOtpChannels() {
@@ -217,7 +226,11 @@ export class AuthService {
   async exchangeOAuth(
     payload: OAuthExchangePayload,
     userAgent?: string | null,
-  ): Promise<AuthTokenResponse> {
+  ): Promise<PasswordLoginResponse> {
+    if (payload.provider === 'google') {
+      return this.exchangeGoogle(payload, userAgent);
+    }
+
     if (!payload.providerAccountId?.trim()) {
       throw new BadRequestException('providerAccountId is required');
     }
@@ -285,25 +298,7 @@ export class AuthService {
       return this.issueSession(user, userAgent);
     }
 
-    const channel = this.preferredOtpChannel(user);
-    const otpDestination =
-      channel === 'email' ? (user.email as string) : (user.phone as string);
-    const challenge = await this.otp.requestOtp(channel, otpDestination, 'mfa');
-    const mfaToken = await this.jwt.sign({
-      sub: user.id,
-      email: user.email,
-      phone: user.phone,
-      role: user.role as UserRole,
-      purpose: 'mfa_pending',
-      expiresIn: '10m',
-    });
-
-    return {
-      mfaRequired: true,
-      mfaToken,
-      challengeId: challenge.challengeId,
-      channel: challenge.channel,
-    };
+    return this.beginMfa(user);
   }
 
   async setPassword(userId: string, password: string): Promise<AuthUser> {
@@ -319,7 +314,7 @@ export class AuthService {
       where: { id: userId },
       data: { passwordHash },
     });
-    return this.toAuthUser(updated);
+    return await this.toAuthUser(updated);
   }
 
   async changePassword(
@@ -344,7 +339,7 @@ export class AuthService {
       data: { passwordHash },
     });
     await this.refreshTokens.revokeAllForUser(userId);
-    return this.toAuthUser(updated);
+    return await this.toAuthUser(updated);
   }
 
   async changePasswordWithOtp(
@@ -367,7 +362,7 @@ export class AuthService {
       data: { passwordHash },
     });
     await this.refreshTokens.revokeAllForUser(payload.sub);
-    return this.toAuthUser(updated);
+    return await this.toAuthUser(updated);
   }
 
   async resetPassword(
@@ -407,12 +402,12 @@ export class AuthService {
       where: { id: userId },
       data: { twoFactorEnabled: enabled },
     });
-    return this.toAuthUser(updated);
+    return await this.toAuthUser(updated);
   }
 
   async me(userId: string): Promise<AuthUser> {
     const user = await this.requireUser(userId);
-    return this.toAuthUser(user);
+    return await this.toAuthUser(user);
   }
 
   async requestEmailChange(
@@ -493,7 +488,7 @@ export class AuthService {
       accessToken: pair.accessToken,
       refreshToken: pair.refreshToken,
       tokenType: 'Bearer',
-      user: this.toAuthUser(user),
+      user: await this.toAuthUser(user),
     };
   }
 
@@ -523,6 +518,118 @@ export class AuthService {
     );
   }
 
+  private assertGoogleEnabled() {
+    const enabled = resolveFeatureFlags({
+      FEATURE_OAUTH_GOOGLE: this.config.get('FEATURE_OAUTH_GOOGLE', {
+        infer: true,
+      }),
+    }).oauthGoogle;
+    if (!enabled) {
+      throw new ForbiddenException('Google sign-in is not enabled');
+    }
+  }
+
+  private async exchangeGoogle(
+    payload: OAuthExchangePayload,
+    userAgent?: string | null,
+  ): Promise<PasswordLoginResponse> {
+    this.assertGoogleEnabled();
+    const idToken = payload.idToken?.trim();
+    if (!idToken) {
+      throw new BadRequestException('idToken is required');
+    }
+
+    const identity = await this.googleTokens.verify(idToken);
+    const linked = await this.findGoogleAccount(identity.sub);
+    if (linked) {
+      return this.completeGoogleSignIn(linked, userAgent);
+    }
+
+    const emailOwner = await this.prisma.user.findUnique({
+      where: { email: identity.email },
+    });
+    if (emailOwner) {
+      throw new ConflictException(
+        'An account with this email already exists. Sign in with your password.',
+      );
+    }
+
+    try {
+      const user = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.user.create({
+          data: {
+            email: identity.email,
+            name: identity.name,
+            role: 'USER',
+          },
+        });
+        await tx.oAuthAccount.create({
+          data: {
+            provider: 'google',
+            providerAccountId: identity.sub,
+            userId: created.id,
+          },
+        });
+        return created;
+      });
+      return this.issueSession(user, userAgent);
+    } catch (error) {
+      if (!isUniqueConflict(error)) {
+        throw error;
+      }
+      const raced = await this.findGoogleAccount(identity.sub);
+      if (raced) {
+        return this.completeGoogleSignIn(raced, userAgent);
+      }
+      throw new ConflictException(
+        'An account with this email already exists. Sign in with your password.',
+      );
+    }
+  }
+
+  private findGoogleAccount(providerAccountId: string) {
+    return this.prisma.oAuthAccount.findUnique({
+      where: {
+        provider_providerAccountId: {
+          provider: 'google',
+          providerAccountId,
+        },
+      },
+      include: { user: true },
+    });
+  }
+
+  private completeGoogleSignIn(
+    linked: { user: DbUser },
+    userAgent?: string | null,
+  ): Promise<PasswordLoginResponse> {
+    if (linked.user.twoFactorEnabled) {
+      return this.beginMfa(linked.user);
+    }
+    return this.issueSession(linked.user, userAgent);
+  }
+
+  private async beginMfa(user: DbUser): Promise<PasswordLoginMfaResponse> {
+    const channel = this.preferredOtpChannel(user);
+    const otpDestination =
+      channel === 'email' ? (user.email as string) : (user.phone as string);
+    const challenge = await this.otp.requestOtp(channel, otpDestination, 'mfa');
+    const mfaToken = await this.jwt.sign({
+      sub: user.id,
+      email: user.email,
+      phone: user.phone,
+      role: user.role as UserRole,
+      purpose: 'mfa_pending',
+      expiresIn: '10m',
+    });
+    return {
+      mfaRequired: true,
+      mfaToken,
+      challengeId: challenge.challengeId,
+      channel: challenge.channel,
+    };
+  }
+
   private async issueSession(
     user: {
       id: string;
@@ -540,7 +647,7 @@ export class AuthService {
       accessToken: pair.accessToken,
       refreshToken: pair.refreshToken,
       tokenType: 'Bearer',
-      user: this.toAuthUser(user),
+      user: await this.toAuthUser(user),
     };
   }
 
@@ -552,7 +659,10 @@ export class AuthService {
   }
 
   private async requireUser(userId: string): Promise<DbUser> {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { oauthAccounts: { select: { provider: true } } },
+    });
     if (!user) {
       throw new UnauthorizedException('User not found');
     }
@@ -608,7 +718,7 @@ export class AuthService {
     );
   }
 
-  private toAuthUser(user: {
+  private async toAuthUser(user: {
     id: string;
     email: string | null;
     phone: string | null;
@@ -616,7 +726,18 @@ export class AuthService {
     role: string;
     passwordHash?: string | null;
     twoFactorEnabled?: boolean;
-  }): AuthUser {
+    oauthAccounts?: { provider: string }[];
+  }): Promise<AuthUser> {
+    const hasGoogle =
+      user.oauthAccounts !== undefined
+        ? user.oauthAccounts.some((account) => account.provider === 'google')
+        : Boolean(
+            await this.prisma.oAuthAccount.findFirst({
+              where: { userId: user.id, provider: 'google' },
+              select: { id: true },
+            }),
+          );
+
     return {
       id: user.id,
       email: user.email,
@@ -625,6 +746,7 @@ export class AuthService {
       role: user.role as UserRole,
       hasPassword: Boolean(user.passwordHash),
       twoFactorEnabled: Boolean(user.twoFactorEnabled),
+      hasGoogle,
     };
   }
 }

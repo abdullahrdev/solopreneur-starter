@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { validatePassword } from '@starter/shared';
@@ -10,7 +10,11 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { getApiUrl } from '@/lib/features';
 
-export function PasswordSignupForm() {
+export function PasswordSignupForm({
+  beforeFields,
+}: {
+  beforeFields?: ReactNode;
+}) {
   const router = useRouter();
   const apiUrl = getApiUrl();
   const [email, setEmail] = useState('');
@@ -101,6 +105,8 @@ export function PasswordSignupForm() {
           Set a password and verify your email with OTP.
         </p>
       </div>
+
+      {beforeFields}
 
       <div className="space-y-4">
         <div className="space-y-2">
