@@ -58,6 +58,9 @@ export class OtpService {
     if (!OTP_PURPOSES.includes(purpose)) {
       throw new BadRequestException(`Invalid OTP purpose: ${purpose}`);
     }
+    if (purpose === 'email_change') {
+      throw new BadRequestException(`Invalid OTP purpose: ${purpose}`);
+    }
 
     const normalized = this.normalizeDestination(channel, destination);
     const sender = this.channels.get(channel);
@@ -111,12 +114,58 @@ export class OtpService {
     };
   }
 
+  async requestEmailChangeOtp(
+    userId: string,
+    email: string,
+  ): Promise<OtpRequestResponse> {
+    if (!userId?.trim()) {
+      throw new BadRequestException('userId is required');
+    }
+
+    const channel: OtpChannelId = 'email';
+    const purpose: OtpPurpose = 'email_change';
+    const normalized = this.normalizeDestination(channel, email);
+    const sender = this.channels.get(channel);
+    if (!sender) {
+      throw new BadRequestException(`OTP channel not enabled: ${channel}`);
+    }
+
+    this.assertRateLimit(`${channel}:${normalized}:${purpose}`);
+
+    const code = String(randomInt(100000, 999999));
+    const ttl = this.config.get('OTP_TTL_SECONDS', { infer: true });
+    const expiresAt = new Date(Date.now() + ttl * 1000);
+
+    const challenge = await this.prisma.otpChallenge.create({
+      data: {
+        destination: normalized,
+        channel,
+        purpose,
+        codeHash: hashOtp(code),
+        expiresAt,
+        userId,
+      },
+    });
+
+    await sender.send(normalized, code);
+
+    return {
+      challengeId: challenge.id,
+      channel,
+      purpose,
+      expiresAt: expiresAt.toISOString(),
+    };
+  }
+
   async verifyOtpChallenge(challengeId: string, code: string) {
     const challenge = await this.prisma.otpChallenge.findUnique({
       where: { id: challengeId },
     });
 
     if (!challenge || challenge.consumedAt) {
+      throw new UnauthorizedException('Invalid or expired code');
+    }
+    if (challenge.purpose === 'email_change') {
       throw new UnauthorizedException('Invalid or expired code');
     }
     if (challenge.expiresAt.getTime() < Date.now()) {
@@ -144,6 +193,46 @@ export class OtpService {
     const user = await this.upsertUser(channel, challenge.destination, purpose);
 
     return { user, purpose, channel, destination: challenge.destination };
+  }
+
+  async verifyEmailChangeChallenge(
+    userId: string,
+    challengeId: string,
+    code: string,
+  ): Promise<{ destination: string }> {
+    const challenge = await this.prisma.otpChallenge.findUnique({
+      where: { id: challengeId },
+    });
+
+    if (!challenge || challenge.consumedAt) {
+      throw new UnauthorizedException('Invalid or expired code');
+    }
+    if (
+      challenge.purpose !== 'email_change' ||
+      challenge.userId !== userId ||
+      challenge.channel !== 'email'
+    ) {
+      throw new UnauthorizedException('Invalid or expired code');
+    }
+    if (challenge.expiresAt.getTime() < Date.now()) {
+      throw new UnauthorizedException('Code expired');
+    }
+    if (challenge.attempts >= MAX_ATTEMPTS) {
+      throw new UnauthorizedException('Too many attempts');
+    }
+
+    const valid = challenge.codeHash === hashOtp(code);
+    if (!valid) {
+      await this.prisma.otpChallenge.update({
+        where: { id: challenge.id },
+        data: {
+          attempts: { increment: 1 },
+        },
+      });
+      throw new UnauthorizedException('Invalid or expired code');
+    }
+
+    return { destination: challenge.destination };
   }
 
   private async findUser(channel: OtpChannelId, destination: string) {

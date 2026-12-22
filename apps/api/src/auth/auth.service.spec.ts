@@ -36,6 +36,9 @@ describe('AuthService', () => {
       findFirst: jest.fn(),
       create: jest.fn(),
     },
+    otpChallenge: {
+      updateMany: jest.fn(),
+    },
     $transaction: jest.fn(),
   };
 
@@ -48,6 +51,8 @@ describe('AuthService', () => {
     listChannels: jest.fn().mockReturnValue(['email', 'whatsapp']),
     requestOtp: jest.fn(),
     verifyOtpChallenge: jest.fn(),
+    requestEmailChangeOtp: jest.fn(),
+    verifyEmailChangeChallenge: jest.fn(),
   };
 
   const refreshTokens = {
@@ -102,6 +107,9 @@ describe('AuthService', () => {
       refreshToken: 'refresh-token',
     });
     refreshTokens.revokeAllForUser.mockResolvedValue(1);
+    prisma.$transaction.mockImplementation(
+      async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma),
+    );
   });
 
   describe('password policy', () => {
@@ -462,6 +470,179 @@ describe('AuthService', () => {
     });
   });
 
+  describe('email change', () => {
+    it('requests an OTP for a new available email', async () => {
+      prisma.user.findUnique.mockImplementation(async ({ where }) => {
+        if (where.id === 'user-1') return { ...baseUser };
+        return null;
+      });
+      otp.requestEmailChangeOtp.mockResolvedValue({
+        challengeId: 'chal-email',
+        channel: 'email',
+        purpose: 'email_change',
+        expiresAt: new Date().toISOString(),
+      });
+
+      const result = await service.requestEmailChange(
+        'user-1',
+        ' New@Example.com ',
+      );
+
+      expect(otp.requestEmailChangeOtp).toHaveBeenCalledWith(
+        'user-1',
+        'new@example.com',
+      );
+      expect(result.challengeId).toBe('chal-email');
+    });
+
+    it('rejects a duplicate email on request', async () => {
+      prisma.user.findUnique.mockImplementation(async ({ where }) => {
+        if (where.id === 'user-1') return { ...baseUser };
+        if (where.email === 'taken@example.com') {
+          return { ...baseUser, id: 'user-2', email: 'taken@example.com' };
+        }
+        return null;
+      });
+
+      await expect(
+        service.requestEmailChange('user-1', 'taken@example.com'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(otp.requestEmailChangeOtp).not.toHaveBeenCalled();
+    });
+
+    it('completes email change without issuing a new session', async () => {
+      prisma.user.findUnique.mockImplementation(async ({ where }) => {
+        if (where.id === 'user-1') return { ...baseUser };
+        return null;
+      });
+      otp.verifyEmailChangeChallenge.mockResolvedValue({
+        destination: 'new@example.com',
+      });
+      prisma.otpChallenge.updateMany.mockResolvedValue({ count: 1 });
+      prisma.user.update.mockResolvedValue({
+        ...baseUser,
+        email: 'new@example.com',
+      });
+
+      const result = await service.verifyEmailChange(
+        'user-1',
+        'chal-email',
+        '123456',
+      );
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          id: 'user-1',
+          email: 'new@example.com',
+        }),
+      );
+      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(refreshTokens.issueTokenPair).not.toHaveBeenCalled();
+      expect(prisma.otpChallenge.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: 'chal-email',
+            userId: 'user-1',
+            purpose: 'email_change',
+            consumedAt: null,
+          }),
+        }),
+      );
+    });
+
+    it('rejects a duplicate email on verify', async () => {
+      prisma.user.findUnique.mockImplementation(async ({ where }) => {
+        if (where.id === 'user-1') return { ...baseUser };
+        if (where.email === 'taken@example.com') {
+          return { ...baseUser, id: 'user-2', email: 'taken@example.com' };
+        }
+        return null;
+      });
+      otp.verifyEmailChangeChallenge.mockResolvedValue({
+        destination: 'taken@example.com',
+      });
+
+      await expect(
+        service.verifyEmailChange('user-1', 'chal-email', '123456'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects a wrong OTP', async () => {
+      prisma.user.findUnique.mockResolvedValue({ ...baseUser });
+      otp.verifyEmailChangeChallenge.mockRejectedValue(
+        new UnauthorizedException('Invalid or expired code'),
+      );
+
+      await expect(
+        service.verifyEmailChange('user-1', 'chal-email', '000000'),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects an expired OTP', async () => {
+      prisma.user.findUnique.mockResolvedValue({ ...baseUser });
+      otp.verifyEmailChangeChallenge.mockRejectedValue(
+        new UnauthorizedException('Code expired'),
+      );
+
+      await expect(
+        service.verifyEmailChange('user-1', 'chal-email', '123456'),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('rolls back when the email update fails', async () => {
+      prisma.user.findUnique.mockImplementation(async ({ where }) => {
+        if (where.id === 'user-1') return { ...baseUser };
+        return null;
+      });
+      otp.verifyEmailChangeChallenge.mockResolvedValue({
+        destination: 'new@example.com',
+      });
+      prisma.otpChallenge.updateMany.mockResolvedValue({ count: 1 });
+      prisma.user.update.mockRejectedValue(new Error('update failed'));
+
+      await expect(
+        service.verifyEmailChange('user-1', 'chal-email', '123456'),
+      ).rejects.toThrow('update failed');
+      expect(prisma.$transaction).toHaveBeenCalled();
+      expect(refreshTokens.issueTokenPair).not.toHaveBeenCalled();
+    });
+
+    it('maps unique constraint failures to ConflictException', async () => {
+      prisma.user.findUnique.mockImplementation(async ({ where }) => {
+        if (where.id === 'user-1') return { ...baseUser };
+        return null;
+      });
+      otp.verifyEmailChangeChallenge.mockResolvedValue({
+        destination: 'new@example.com',
+      });
+      prisma.otpChallenge.updateMany.mockResolvedValue({ count: 1 });
+      prisma.user.update.mockRejectedValue({ code: 'P2002' });
+
+      await expect(
+        service.verifyEmailChange('user-1', 'chal-email', '123456'),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('rejects a challenge that is already consumed or unavailable', async () => {
+      prisma.user.findUnique.mockImplementation(async ({ where }) => {
+        if (where.id === 'user-1') return { ...baseUser };
+        return null;
+      });
+      otp.verifyEmailChangeChallenge.mockResolvedValue({
+        destination: 'new@example.com',
+      });
+      prisma.otpChallenge.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.verifyEmailChange('user-1', 'chal-email', '123456'),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(prisma.user.update).not.toHaveBeenCalled();
+      expect(refreshTokens.issueTokenPair).not.toHaveBeenCalled();
   describe('me', () => {
     it('reports a Google-only account with no password', async () => {
       prisma.user.findUnique.mockResolvedValue({
