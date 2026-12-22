@@ -55,12 +55,10 @@ export function SettingsShell() {
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {section === 'password'
-              ? 'Manage your password and optional OTP two-factor authentication.'
+              ? 'Manage sign-in methods, your password, and optional OTP two-factor authentication.'
               : section === 'email'
                 ? 'Change the email on your account. We will send a one-time code to the new address.'
                 : 'Review and revoke signed-in sessions across your devices.'}
-              ? 'Manage sign-in methods, your password, and optional OTP two-factor authentication.'
-              : 'Review and revoke signed-in sessions across your devices.'}
           </p>
         </div>
         {section === 'password' ? (

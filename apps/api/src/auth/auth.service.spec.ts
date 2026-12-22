@@ -643,6 +643,9 @@ describe('AuthService', () => {
       ).rejects.toBeInstanceOf(UnauthorizedException);
       expect(prisma.user.update).not.toHaveBeenCalled();
       expect(refreshTokens.issueTokenPair).not.toHaveBeenCalled();
+    });
+  });
+
   describe('me', () => {
     it('reports a Google-only account with no password', async () => {
       prisma.user.findUnique.mockResolvedValue({
