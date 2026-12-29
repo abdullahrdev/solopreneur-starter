@@ -317,6 +317,7 @@ describe('Email change integration', () => {
       refreshTokens as unknown as RefreshTokenService,
       config as unknown as ConfigService<Env, true>,
       googleTokens as never,
+      { sendPhoneChangedNotice: jest.fn() } as never,
     );
     controller = new AuthController(auth);
     guard = new JwtAuthGuard(jwt as unknown as JwtService);

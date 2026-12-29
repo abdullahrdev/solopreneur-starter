@@ -220,3 +220,147 @@ describe('AuthController email change', () => {
     );
   });
 });
+
+describe('AuthController phone change', () => {
+  const auth = {
+    identifyPhoneReauth: jest.fn(),
+    reauthPhoneChangeWithPassword: jest.fn(),
+    reauthPhoneChangeWithGoogle: jest.fn(),
+    requestPhoneReauthOtp: jest.fn(),
+    verifyPhoneReauthOtp: jest.fn(),
+    verifyPhoneReauthMfa: jest.fn(),
+    requestPhoneChange: jest.fn(),
+    verifyPhoneChange: jest.fn(),
+  };
+  const jwt = {
+    verify: jest.fn(),
+  };
+
+  let controller: AuthController;
+  let guard: JwtAuthGuard;
+
+  const authenticatedReq = {
+    user: { sub: 'user-1' },
+  } as AuthenticatedRequest;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    const module = await Test.createTestingModule({
+      controllers: [AuthController],
+      providers: [
+        { provide: AuthService, useValue: auth },
+        { provide: JwtService, useValue: jwt },
+        JwtAuthGuard,
+      ],
+    }).compile();
+
+    controller = module.get(AuthController);
+    guard = module.get(JwtAuthGuard);
+  });
+
+  function contextWithAuth(authorization?: string): ExecutionContext {
+    return {
+      switchToHttp: () => ({
+        getRequest: () => ({
+          headers: authorization ? { authorization } : {},
+        }),
+      }),
+    } as ExecutionContext;
+  }
+
+  it('identifies phone re-auth for the authenticated user', async () => {
+    auth.identifyPhoneReauth.mockResolvedValue({ method: 'password' });
+
+    await expect(
+      controller.identifyPhoneReauth(authenticatedReq, {
+        email: 'a@example.com',
+      }),
+    ).resolves.toEqual({ method: 'password' });
+
+    expect(auth.identifyPhoneReauth).toHaveBeenCalledWith(
+      'user-1',
+      'a@example.com',
+    );
+  });
+
+  it('requests a phone-change OTP for the authenticated user', async () => {
+    auth.requestPhoneChange.mockResolvedValue({
+      challengeId: 'chal-phone',
+      channel: 'whatsapp',
+      purpose: 'phone_change',
+      expiresAt: new Date().toISOString(),
+    });
+
+    await controller.requestPhoneChange(authenticatedReq, {
+      phone: '+923001234567',
+      reauthToken: 'phone-reauth-token',
+    });
+
+    expect(auth.requestPhoneChange).toHaveBeenCalledWith(
+      'user-1',
+      '+923001234567',
+      'phone-reauth-token',
+    );
+  });
+
+  it('verifies a phone change for the authenticated user', async () => {
+    auth.verifyPhoneChange.mockResolvedValue({
+      id: 'user-1',
+      email: 'a@example.com',
+      phone: '+923001234567',
+      name: null,
+      role: 'USER',
+      hasPassword: true,
+      twoFactorEnabled: false,
+      hasGoogle: false,
+    });
+
+    await controller.verifyPhoneChange(authenticatedReq, {
+      challengeId: 'chal-phone',
+      code: '123456',
+      reauthToken: 'phone-reauth-token',
+    });
+
+    expect(auth.verifyPhoneChange).toHaveBeenCalledWith(
+      'user-1',
+      'chal-phone',
+      '123456',
+      'phone-reauth-token',
+    );
+  });
+
+  it('protects phone-change endpoints with JwtAuthGuard', () => {
+    const methods = [
+      AuthController.prototype.identifyPhoneReauth,
+      AuthController.prototype.reauthPhoneChangeWithPassword,
+      AuthController.prototype.reauthPhoneChangeWithGoogle,
+      AuthController.prototype.requestPhoneReauthOtp,
+      AuthController.prototype.verifyPhoneReauthOtp,
+      AuthController.prototype.verifyPhoneReauthMfa,
+      AuthController.prototype.requestPhoneChange,
+      AuthController.prototype.verifyPhoneChange,
+    ];
+    for (const method of methods) {
+      expect(Reflect.getMetadata(GUARDS_METADATA, method)).toEqual([
+        JwtAuthGuard,
+      ]);
+    }
+  });
+
+  it('returns 401 for unauthenticated phone-change access', async () => {
+    await expect(guard.canActivate(contextWithAuth())).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    expect(auth.requestPhoneChange).not.toHaveBeenCalled();
+    expect(auth.verifyPhoneChange).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing phone on request', () => {
+    expect(() =>
+      controller.requestPhoneChange(authenticatedReq, {
+        phone: '',
+      }),
+    ).toThrow(BadRequestException);
+    expect(auth.requestPhoneChange).not.toHaveBeenCalled();
+  });
+});

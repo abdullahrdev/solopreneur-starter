@@ -7,7 +7,9 @@ export type OtpPurpose =
   | 'forgot_password'
   | 'mfa'
   | 'password_change'
-  | 'email_change';
+  | 'email_change'
+  | 'phone_change'
+  | 'phone_reauth';
 export type UserRole = 'USER' | 'ADMIN';
 export type OAuthProviderId = 'google' | 'apple';
 
@@ -40,6 +42,56 @@ export interface EmailChangeVerifyPayload {
   challengeId: string;
   code: string;
 }
+
+export interface PhoneChangeRequestPayload {
+  phone: string;
+  reauthToken?: string;
+}
+
+export interface PhoneChangeVerifyPayload {
+  challengeId: string;
+  code: string;
+  reauthToken?: string;
+}
+
+export type PhoneReauthMethod = 'password' | 'google' | 'email_otp';
+
+export interface PhoneReauthIdentifyPayload {
+  email: string;
+}
+
+export interface PhoneReauthIdentifyResponse {
+  method: PhoneReauthMethod;
+}
+
+export interface PhoneReauthPasswordPayload {
+  password: string;
+}
+
+export interface PhoneReauthGooglePayload {
+  idToken: string;
+}
+
+export interface PhoneReauthOtpVerifyPayload {
+  challengeId: string;
+  code: string;
+}
+
+export interface PhoneReauthMfaPayload {
+  challengeId: string;
+  code: string;
+  mfaToken: string;
+}
+
+export interface PhoneChangeReauthTokenResponse {
+  phoneChangeReauthToken: string;
+  tokenType: 'Bearer';
+  expiresAt: string;
+}
+
+export type PhoneReauthResponse =
+  | PhoneChangeReauthTokenResponse
+  | PasswordLoginMfaResponse;
 
 export interface AuthUser {
   id: string;
@@ -157,6 +209,8 @@ export const OTP_PURPOSES: OtpPurpose[] = [
   'mfa',
   'password_change',
   'email_change',
+  'phone_change',
+  'phone_reauth',
 ];
 export const OAUTH_PROVIDER_IDS: OAuthProviderId[] = ['google', 'apple'];
 

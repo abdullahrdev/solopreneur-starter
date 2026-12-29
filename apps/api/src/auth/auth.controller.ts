@@ -23,6 +23,13 @@ import type {
   PasswordLoginPayload,
   PasswordResetPayload,
   PasswordSetPayload,
+  PhoneChangeRequestPayload,
+  PhoneChangeVerifyPayload,
+  PhoneReauthGooglePayload,
+  PhoneReauthIdentifyPayload,
+  PhoneReauthMfaPayload,
+  PhoneReauthOtpVerifyPayload,
+  PhoneReauthPasswordPayload,
   RefreshTokenPayload,
   TwoFactorUpdatePayload,
 } from '@starter/shared';
@@ -196,6 +203,100 @@ export class AuthController {
     const challengeId = requireNonEmptyString(body?.challengeId, 'challengeId');
     const code = requireNonEmptyString(body?.code, 'code');
     return this.auth.verifyEmailChange(req.user.sub, challengeId, code);
+  }
+
+  @Post('me/phone/reauth/identify')
+  @UseGuards(JwtAuthGuard)
+  identifyPhoneReauth(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: PhoneReauthIdentifyPayload,
+  ) {
+    const email = requireNonEmptyString(body?.email, 'email');
+    return this.auth.identifyPhoneReauth(req.user.sub, email);
+  }
+
+  @Post('me/phone/reauth/password')
+  @UseGuards(JwtAuthGuard)
+  reauthPhoneChangeWithPassword(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: PhoneReauthPasswordPayload,
+  ) {
+    const password = requireNonEmptyString(body?.password, 'password');
+    return this.auth.reauthPhoneChangeWithPassword(req.user.sub, password);
+  }
+
+  @Post('me/phone/reauth/google')
+  @UseGuards(JwtAuthGuard)
+  reauthPhoneChangeWithGoogle(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: PhoneReauthGooglePayload,
+  ) {
+    const idToken = requireNonEmptyString(body?.idToken, 'idToken');
+    return this.auth.reauthPhoneChangeWithGoogle(req.user.sub, idToken);
+  }
+
+  @Post('me/phone/reauth/otp/request')
+  @UseGuards(JwtAuthGuard)
+  requestPhoneReauthOtp(@Req() req: AuthenticatedRequest) {
+    return this.auth.requestPhoneReauthOtp(req.user.sub);
+  }
+
+  @Post('me/phone/reauth/otp/verify')
+  @UseGuards(JwtAuthGuard)
+  verifyPhoneReauthOtp(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: PhoneReauthOtpVerifyPayload,
+  ) {
+    const challengeId = requireNonEmptyString(body?.challengeId, 'challengeId');
+    const code = requireNonEmptyString(body?.code, 'code');
+    return this.auth.verifyPhoneReauthOtp(req.user.sub, challengeId, code);
+  }
+
+  @Post('me/phone/reauth/mfa')
+  @UseGuards(JwtAuthGuard)
+  verifyPhoneReauthMfa(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: PhoneReauthMfaPayload,
+  ) {
+    const challengeId = requireNonEmptyString(body?.challengeId, 'challengeId');
+    const code = requireNonEmptyString(body?.code, 'code');
+    const mfaToken = requireNonEmptyString(body?.mfaToken, 'mfaToken');
+    return this.auth.verifyPhoneReauthMfa(
+      req.user.sub,
+      challengeId,
+      code,
+      mfaToken,
+    );
+  }
+
+  @Post('me/phone/request')
+  @UseGuards(JwtAuthGuard)
+  requestPhoneChange(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: PhoneChangeRequestPayload,
+  ) {
+    const phone = requireNonEmptyString(body?.phone, 'phone');
+    const reauthToken =
+      typeof body?.reauthToken === 'string' ? body.reauthToken : undefined;
+    return this.auth.requestPhoneChange(req.user.sub, phone, reauthToken);
+  }
+
+  @Post('me/phone/verify')
+  @UseGuards(JwtAuthGuard)
+  verifyPhoneChange(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: PhoneChangeVerifyPayload,
+  ) {
+    const challengeId = requireNonEmptyString(body?.challengeId, 'challengeId');
+    const code = requireNonEmptyString(body?.code, 'code');
+    const reauthToken =
+      typeof body?.reauthToken === 'string' ? body.reauthToken : undefined;
+    return this.auth.verifyPhoneChange(
+      req.user.sub,
+      challengeId,
+      code,
+      reauthToken,
+    );
   }
 
   @Get('sessions')

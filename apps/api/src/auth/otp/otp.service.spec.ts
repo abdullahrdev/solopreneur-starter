@@ -208,3 +208,162 @@ describe('OtpService email change', () => {
     expect(prisma.user.findUnique).not.toHaveBeenCalled();
   });
 });
+
+describe('OtpService phone change', () => {
+  const prisma = {
+    otpChallenge: {
+      create: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+    },
+    user: {
+      findUnique: jest.fn(),
+      create: jest.fn(),
+    },
+  };
+
+  const config = {
+    get: jest.fn((key: string) => {
+      if (key === 'OTP_CHANNELS') return 'email,whatsapp';
+      if (key === 'OTP_TTL_SECONDS') return 300;
+      return undefined;
+    }),
+  };
+
+  const email = {
+    id: 'email' as const,
+    send: jest.fn(),
+  };
+
+  const whatsapp = {
+    id: 'whatsapp' as const,
+    send: jest.fn(),
+  };
+
+  let service: OtpService;
+
+  const phoneChallenge = {
+    id: 'challenge-phone',
+    destination: '+923001234567',
+    channel: 'whatsapp',
+    purpose: 'phone_change',
+    codeHash: hashOtp('123456'),
+    expiresAt: new Date(Date.now() + 60_000),
+    consumedAt: null as Date | null,
+    attempts: 0,
+    createdAt: new Date(),
+    userId: 'user-1',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new OtpService(
+      prisma as unknown as PrismaService,
+      config as unknown as ConfigService<Env, true>,
+      email as unknown as EmailOtpChannel,
+      whatsapp as unknown as TwilioWhatsAppOtpChannel,
+    );
+    prisma.otpChallenge.create.mockResolvedValue({ id: 'challenge-phone' });
+    prisma.otpChallenge.update.mockResolvedValue({});
+    prisma.otpChallenge.updateMany.mockResolvedValue({ count: 1 });
+    whatsapp.send.mockResolvedValue(undefined);
+    email.send.mockResolvedValue(undefined);
+  });
+
+  it('creates a phone-change challenge bound to the authenticated user', async () => {
+    const result = await service.requestPhoneChangeOtp(
+      'user-1',
+      '+92 300 1234567',
+    );
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        challengeId: 'challenge-phone',
+        channel: 'whatsapp',
+        purpose: 'phone_change',
+      }),
+    );
+    expect(prisma.otpChallenge.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        destination: '+923001234567',
+        channel: 'whatsapp',
+        purpose: 'phone_change',
+        userId: 'user-1',
+      }),
+    });
+    expect(whatsapp.send).toHaveBeenCalledWith(
+      '+923001234567',
+      expect.stringMatching(/^\d{6}$/),
+    );
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+
+  it('returns the destination after successful phone-change verification without consuming the challenge', async () => {
+    prisma.otpChallenge.findUnique.mockResolvedValue({ ...phoneChallenge });
+
+    await expect(
+      service.verifyPhoneChangeChallenge('user-1', 'challenge-phone', '123456'),
+    ).resolves.toEqual({ destination: '+923001234567' });
+
+    expect(prisma.otpChallenge.update).not.toHaveBeenCalled();
+    expect(prisma.user.create).not.toHaveBeenCalled();
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('rejects a phone-change challenge belonging to another user', async () => {
+    prisma.otpChallenge.findUnique.mockResolvedValue({ ...phoneChallenge });
+
+    await expect(
+      service.verifyPhoneChangeChallenge('user-2', 'challenge-phone', '123456'),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('does not allow the public OTP request flow to start phone change', async () => {
+    await expect(
+      service.requestOtp('whatsapp', '+923001234567', 'phone_change'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(prisma.otpChallenge.create).not.toHaveBeenCalled();
+    expect(whatsapp.send).not.toHaveBeenCalled();
+  });
+
+  it('does not allow the public OTP request flow to start phone re-auth', async () => {
+    await expect(
+      service.requestOtp('email', 'a@example.com', 'phone_reauth'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(prisma.otpChallenge.create).not.toHaveBeenCalled();
+  });
+
+  it('does not allow the public OTP verify flow to complete phone change', async () => {
+    prisma.otpChallenge.findUnique.mockResolvedValue({ ...phoneChallenge });
+
+    await expect(
+      service.verifyOtpChallenge('challenge-phone', '123456'),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+
+    expect(prisma.otpChallenge.update).not.toHaveBeenCalled();
+    expect(prisma.user.create).not.toHaveBeenCalled();
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('verifies an MFA challenge without creating or looking up a user', async () => {
+    prisma.otpChallenge.findUnique.mockResolvedValue({
+      ...phoneChallenge,
+      destination: 'a@example.com',
+      channel: 'email',
+      purpose: 'mfa',
+      userId: null,
+    });
+
+    await expect(
+      service.verifyMfaChallenge('challenge-phone', '123456'),
+    ).resolves.toEqual({
+      destination: 'a@example.com',
+      channel: 'email',
+    });
+    expect(prisma.user.create).not.toHaveBeenCalled();
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+  });
+});

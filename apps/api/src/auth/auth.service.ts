@@ -17,13 +17,17 @@ import type {
   PasswordChangeTokenResponse,
   PasswordLoginMfaResponse,
   PasswordLoginResponse,
+  PhoneReauthIdentifyResponse,
+  PhoneReauthMethod,
+  PhoneReauthResponse,
   UserRole,
   UserSessionListResponse,
 } from '@starter/shared';
-import { validatePassword } from '@starter/shared';
+import { normalizeValidE164Phone, validatePassword } from '@starter/shared';
 import type { Env } from '../config/env.schema';
 import { resolveFeatureFlags } from '../config/features';
 import { PrismaService } from '../prisma/prisma.service';
+import { EmailNotifyService } from './email-notify.service';
 import { GoogleIdTokenVerifier } from './google-id-token.verifier';
 import { JwtService } from './jwt.service';
 import { OtpService } from './otp/otp.service';
@@ -49,6 +53,7 @@ export class AuthService {
     private readonly refreshTokens: RefreshTokenService,
     private readonly config: ConfigService<Env, true>,
     private readonly googleTokens: GoogleIdTokenVerifier,
+    private readonly emailNotify: EmailNotifyService,
   ) {}
 
   listOtpChannels() {
@@ -475,6 +480,199 @@ export class AuthService {
     }
   }
 
+  async identifyPhoneReauth(
+    userId: string,
+    email: string,
+  ): Promise<PhoneReauthIdentifyResponse> {
+    const user = await this.requireUser(userId);
+    this.assertPhoneReauthEmail(user, email);
+    return { method: this.phoneReauthMethod(user) };
+  }
+
+  async reauthPhoneChangeWithPassword(
+    userId: string,
+    password: string,
+  ): Promise<PhoneReauthResponse> {
+    const user = await this.requireUser(userId);
+    if (this.phoneReauthMethod(user) !== 'password') {
+      throw new BadRequestException(
+        'Password re-authentication is not available',
+      );
+    }
+    if (!user.passwordHash) {
+      throw new UnauthorizedException('Invalid credentials');
+    }
+    const matches = await compare(password, user.passwordHash);
+    if (!matches) {
+      throw new UnauthorizedException('Invalid credentials');
+    }
+    return this.completePhoneReauth(user);
+  }
+
+  async reauthPhoneChangeWithGoogle(
+    userId: string,
+    idToken: string,
+  ): Promise<PhoneReauthResponse> {
+    this.assertGoogleEnabled();
+    const user = await this.requireUser(userId);
+    if (this.phoneReauthMethod(user) !== 'google') {
+      throw new BadRequestException(
+        'Google re-authentication is not available',
+      );
+    }
+
+    const identity = await this.googleTokens.verify(idToken);
+    const linked = await this.prisma.oAuthAccount.findFirst({
+      where: { userId, provider: 'google' },
+    });
+    if (!linked || linked.providerAccountId !== identity.sub) {
+      throw new UnauthorizedException(
+        'Google account does not match this user',
+      );
+    }
+    return this.completePhoneReauth(user);
+  }
+
+  async requestPhoneReauthOtp(userId: string): Promise<OtpRequestResponse> {
+    const user = await this.requireUser(userId);
+    if (this.phoneReauthMethod(user) !== 'email_otp') {
+      throw new BadRequestException(
+        'Email OTP re-authentication is not available',
+      );
+    }
+    if (!user.email) {
+      throw new BadRequestException('No email on account to send a code');
+    }
+    return this.otp.requestPhoneReauthOtp(userId, user.email);
+  }
+
+  async verifyPhoneReauthOtp(
+    userId: string,
+    challengeId: string,
+    code: string,
+  ): Promise<PhoneReauthResponse> {
+    const user = await this.requireUser(userId);
+    if (this.phoneReauthMethod(user) !== 'email_otp') {
+      throw new BadRequestException(
+        'Email OTP re-authentication is not available',
+      );
+    }
+    await this.otp.verifyPhoneReauthChallenge(userId, challengeId, code);
+    await this.otp.consumeBoundChallenge(
+      userId,
+      challengeId,
+      'phone_reauth',
+      'email',
+    );
+    return this.completePhoneReauth(user);
+  }
+
+  async verifyPhoneReauthMfa(
+    userId: string,
+    challengeId: string,
+    code: string,
+    mfaToken: string,
+  ): Promise<PhoneReauthResponse> {
+    const user = await this.requireUser(userId);
+    let payload;
+    try {
+      payload = await this.jwt.verify(mfaToken);
+    } catch {
+      throw new UnauthorizedException('Invalid MFA token');
+    }
+    if (payload.purpose !== 'mfa_pending' || payload.sub !== user.id) {
+      throw new UnauthorizedException('Invalid MFA token');
+    }
+
+    const verified = await this.otp.verifyMfaChallenge(challengeId, code);
+    const expectedDestination =
+      verified.channel === 'email' ? user.email : user.phone;
+    if (!expectedDestination || verified.destination !== expectedDestination) {
+      throw new UnauthorizedException('Invalid or expired code');
+    }
+    return this.issuePhoneChangeReauthToken(user);
+  }
+
+  async requestPhoneChange(
+    userId: string,
+    phone: string,
+    reauthToken?: string,
+  ): Promise<OtpRequestResponse> {
+    const user = await this.requireUser(userId);
+    const normalized = this.normalizeContactPhone(phone);
+
+    if (user.phone === normalized) {
+      throw new BadRequestException('Phone is already set on this account');
+    }
+    if (user.phone) {
+      await this.assertPhoneChangeReauth(userId, reauthToken);
+    }
+
+    await this.assertPhoneAvailable(normalized, userId);
+    return this.otp.requestPhoneChangeOtp(userId, normalized);
+  }
+
+  async verifyPhoneChange(
+    userId: string,
+    challengeId: string,
+    code: string,
+    reauthToken?: string,
+  ): Promise<AuthUser> {
+    const user = await this.requireUser(userId);
+    const previousPhone = user.phone;
+    if (previousPhone) {
+      await this.assertPhoneChangeReauth(userId, reauthToken);
+    }
+
+    const { destination } = await this.otp.verifyPhoneChangeChallenge(
+      userId,
+      challengeId,
+      code,
+    );
+    await this.assertPhoneAvailable(destination, userId);
+
+    try {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        const consumed = await tx.otpChallenge.updateMany({
+          where: {
+            id: challengeId,
+            userId,
+            purpose: 'phone_change',
+            channel: 'whatsapp',
+            consumedAt: null,
+            expiresAt: { gt: new Date() },
+          },
+          data: {
+            consumedAt: new Date(),
+            attempts: { increment: 1 },
+          },
+        });
+
+        if (consumed.count !== 1) {
+          throw new UnauthorizedException('Invalid or expired code');
+        }
+
+        return tx.user.update({
+          where: { id: userId },
+          data: { phone: destination },
+        });
+      });
+
+      if (previousPhone && user.email) {
+        await this.emailNotify
+          .sendPhoneChangedNotice(user.email, destination)
+          .catch(() => undefined);
+      }
+
+      return this.toAuthUser(updated);
+    } catch (error) {
+      if (isUniqueConflict(error)) {
+        throw new ConflictException('That phone is already in use');
+      }
+      throw error;
+    }
+  }
+
   async refresh(
     refreshToken: string,
     userAgent?: string | null,
@@ -684,6 +882,84 @@ export class AuthService {
     const owner = await this.prisma.user.findUnique({ where: { email } });
     if (owner && owner.id !== userId) {
       throw new ConflictException('That email is already in use');
+    }
+  }
+
+  private normalizeContactPhone(phone: string): string {
+    const normalized = normalizeValidE164Phone(phone ?? '');
+    if (!normalized) {
+      throw new BadRequestException(
+        'Phone must be a valid number for its country code',
+      );
+    }
+    return normalized;
+  }
+
+  private async assertPhoneAvailable(phone: string, userId: string) {
+    const owner = await this.prisma.user.findUnique({ where: { phone } });
+    if (owner && owner.id !== userId) {
+      throw new ConflictException('That phone is already in use');
+    }
+  }
+
+  private assertPhoneReauthEmail(user: DbUser, email: string) {
+    const normalized = this.normalizeEmail(email);
+    if (!user.email || user.email !== normalized) {
+      throw new BadRequestException('Email does not match this account');
+    }
+  }
+
+  private phoneReauthMethod(user: DbUser): PhoneReauthMethod {
+    if (user.passwordHash) return 'password';
+    if (user.oauthAccounts?.some((account) => account.provider === 'google')) {
+      return 'google';
+    }
+    return 'email_otp';
+  }
+
+  private async completePhoneReauth(
+    user: DbUser,
+  ): Promise<PhoneReauthResponse> {
+    if (user.twoFactorEnabled) {
+      return this.beginMfa(user);
+    }
+    return this.issuePhoneChangeReauthToken(user);
+  }
+
+  private async issuePhoneChangeReauthToken(
+    user: DbUser,
+  ): Promise<PhoneReauthResponse> {
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const phoneChangeReauthToken = await this.jwt.sign({
+      sub: user.id,
+      email: user.email,
+      phone: user.phone,
+      role: user.role as UserRole,
+      purpose: 'phone_change_reauth',
+      expiresIn: '15m',
+    });
+    return {
+      phoneChangeReauthToken,
+      tokenType: 'Bearer',
+      expiresAt,
+    };
+  }
+
+  private async assertPhoneChangeReauth(
+    userId: string,
+    reauthToken?: string,
+  ): Promise<void> {
+    if (!reauthToken?.trim()) {
+      throw new ForbiddenException('Re-authentication is required');
+    }
+    let payload;
+    try {
+      payload = await this.jwt.verify(reauthToken);
+    } catch {
+      throw new ForbiddenException('Re-authentication is required');
+    }
+    if (payload.purpose !== 'phone_change_reauth' || payload.sub !== userId) {
+      throw new ForbiddenException('Re-authentication is required');
     }
   }
 
