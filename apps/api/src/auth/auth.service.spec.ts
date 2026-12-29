@@ -53,6 +53,16 @@ describe('AuthService', () => {
     verifyOtpChallenge: jest.fn(),
     requestEmailChangeOtp: jest.fn(),
     verifyEmailChangeChallenge: jest.fn(),
+    requestPhoneChangeOtp: jest.fn(),
+    verifyPhoneChangeChallenge: jest.fn(),
+    requestPhoneReauthOtp: jest.fn(),
+    verifyPhoneReauthChallenge: jest.fn(),
+    consumeBoundChallenge: jest.fn(),
+    verifyMfaChallenge: jest.fn(),
+  };
+
+  const emailNotify = {
+    sendPhoneChangedNotice: jest.fn(),
   };
 
   const refreshTokens = {
@@ -101,6 +111,7 @@ describe('AuthService', () => {
       refreshTokens as unknown as RefreshTokenService,
       config as never,
       googleTokens as never,
+      emailNotify as never,
     );
     refreshTokens.issueTokenPair.mockResolvedValue({
       accessToken: 'access-token',

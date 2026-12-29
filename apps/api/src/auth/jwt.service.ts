@@ -8,7 +8,8 @@ export type JwtPurpose =
   | 'access'
   | 'password_reset'
   | 'mfa_pending'
-  | 'password_change';
+  | 'password_change'
+  | 'phone_change_reauth';
 
 export interface AuthJwtPayload extends JWTPayload {
   sub: string;
